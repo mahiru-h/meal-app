@@ -110,8 +110,9 @@ export async function searchProducts(name, seller) {
 
   const cjk = hasCJK(name);
   if (cjk) {
+    // 「商品名 販売者名」だけだと商品名そのものの一致が漏れることがあるので、商品名だけでも必ず検索する
     if (seller) add(await searchNew(`${name} ${seller}`, 'ja'));
-    if (found.length < 5) add(await searchNew(name, 'ja'));
+    add(await searchNew(name, 'ja'));
     if (found.length < 3) add(await searchNew(japaneseQuery(name), 'ja'));
   } else {
     if (seller) add(await searchNew(`${name} ${seller}`));
