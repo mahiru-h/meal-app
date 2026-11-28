@@ -8,11 +8,15 @@ import { itemFromImport } from '../logic/model.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
+import { getKey, setKey, getModel, connect, estimateProducts } from '../ai.js';
+import { AI_TESTS, withinTolerance } from '../logic/ai.js';
 
 export async function render(root) {
   const s = state.settings;
   const t = dailyTargets(s);
   const status = await mensaStatus();
+  const aiKey = await getKey();
+  const aiModel = await getModel();
 
   const num = (key, label, unit, step = 1) => {
     const el = h('input', {
@@ -88,6 +92,7 @@ export async function render(root) {
         h('button', { class: 'btn', onclick: () => fileInput.click() }, '普段よく食べるものを CSV から取り込む'),
         h('button', { class: 'btn ghost', onclick: () => shareFile('foods-template.csv', FOOD_TEMPLATE) }, '取り込み用テンプレート CSV'),
         fileInput, importLog)),
+    aiSection(aiKey, aiModel, () => render(root)),
     h('section', { class: 'card' },
       h('h2', null, `アプリのバージョン ${APP_VERSION}`),
       h('p', { class: 'small muted' }, '新しい機能が表示されないときに押してください。記録は消えません（オンライン時のみ）。'),
@@ -103,4 +108,70 @@ export async function render(root) {
     h('p', { class: 'pad small muted' },
       window.matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '' : 'Safari の共有ボタン →「ホーム画面に追加」でアプリとして使えます'),
   );
+}
+
+/* ---------- AI 検索（Gemini）の設定と精度テスト ---------- */
+
+function aiSection(key, model, rerender) {
+  const input = h('input', { type: 'password', placeholder: 'Gemini API キーを貼り付け', autocomplete: 'off', value: '' });
+  const log = h('div', { class: 'small' });
+  const testBtn = h('button', {
+    class: 'btn',
+    disabled: !key,
+    onclick: async () => {
+      testBtn.disabled = true;
+      const rows = [];
+      let pass = 0;
+      const table = h('div', { class: 'list' });
+      log.replaceChildren(h('p', { class: 'muted' }, `精度テスト中…（${AI_TESTS.length} 件、1 分ほどかかります）`), table);
+      for (const t of AI_TESTS) {
+        const t0 = performance.now();
+        let line;
+        try {
+          const res = await estimateProducts(t.name, t.seller);
+          const top = res[0];
+          const kcal = top ? top.raw.kcal : null;
+          const ok = kcal != null && withinTolerance(kcal, t.kcal);
+          if (ok) pass++;
+          line = h('div', { class: `entry${ok ? '' : ' warn'}` },
+            h('span', { class: 'entry-main' },
+              h('span', { class: 'entry-name' }, `${ok ? '合格' : '不合格'}：${t.name}`),
+              h('span', { class: 'entry-sub' }, `AI: ${top ? `${top.item.name}・${Math.round(kcal)} kcal・量 ${top.item.options[0].label}・確からしさ ${top.item.confidence}` : '候補なし'}／確認済みの値: ${t.kcal} kcal（${t.ref}）・${((performance.now() - t0) / 1000).toFixed(1)} 秒`)));
+        } catch (e) {
+          line = h('div', { class: 'entry warn' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, `エラー：${t.name}`), h('span', { class: 'entry-sub' }, e.message)));
+        }
+        rows.push(line);
+        table.append(line);
+        await new Promise((r) => setTimeout(r, 1500)); // 無料枠の 1 分あたり上限に配慮
+      }
+      log.firstChild.textContent = `精度テストの結果: ${pass} / ${AI_TESTS.length} 件が ±20% 以内`;
+      testBtn.disabled = false;
+    },
+  }, '精度テスト');
+
+  return h('section', { class: 'card' },
+    h('h2', null, 'AI 検索（Gemini）'),
+    h('p', { class: 'small muted' }, key ? `API キー: 登録済み${model ? `／使用モデル: ${model}` : ''}` : 'API キーが未登録です。Google AI Studio で作成したキーを貼り付けてください。キーはこの iPhone の中にだけ保存されます。'),
+    h('div', { class: 'row gap' }, input, h('button', {
+      class: 'btn primary',
+      onclick: async () => {
+        const k = input.value.trim();
+        if (!k) return toast('キーを貼り付けてください');
+        await setKey(k);
+        log.textContent = '接続を確認しています…';
+        try {
+          const m = await connect(k);
+          toast('接続できました');
+          log.textContent = `接続できました（使用モデル: ${m}）`;
+          rerender();
+        } catch (e) {
+          log.textContent = `接続できませんでした: ${e.message}`;
+        }
+      },
+    }, '保存して接続テスト')),
+    h('div', { class: 'row gap', style: { marginTop: '8px' } },
+      testBtn,
+      key ? h('button', { class: 'btn ghost', onclick: async () => { await setKey(''); toast('キーを削除しました'); rerender(); } }, 'キーを削除') : null),
+    h('p', { class: 'small muted' }, '送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
+    log);
 }

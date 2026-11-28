@@ -1,6 +1,6 @@
 // Service Worker: アプリ本体は端末にキャッシュしてオフラインでも起動できるようにする
 // アプリを更新したら VERSION を変える（js/version.js も合わせる）
-const VERSION = 'v1.1.4';
+const VERSION = 'v1.2.0-beta';
 const CACHE = `meal-app-${VERSION}`;
 const SHELL = [
   './',
@@ -12,6 +12,7 @@ const SHELL = [
   'js/store.js',
   'js/sync.js',
   'js/off.js',
+  'js/ai.js',
   'js/ui.js',
   'js/version.js',
   'js/logic/dates.js',
@@ -23,6 +24,7 @@ const SHELL = [
   'js/logic/prefs.js',
   'js/logic/csv.js',
   'js/logic/model.js',
+  'js/logic/ai.js',
   'js/views/calendar.js',
   'js/views/day.js',
   'js/views/group.js',
