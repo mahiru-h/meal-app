@@ -69,8 +69,11 @@ function setOnline() {
 async function backgroundSync() {
   if (!navigator.onLine) return;
   const r = await sync();
-  if (r.resolved) {
-    toast(`Mensa の照合待ち ${r.resolved} 件を自動で記録しました`);
+  const msgs = [];
+  if (r.resolved) msgs.push(`Mensa の照合待ち ${r.resolved} 件を自動で記録しました`);
+  if (r.aiFilled) msgs.push(`栄養未取得の ${r.aiFilled} 件を AI で補いました`);
+  if (msgs.length) {
+    toast(msgs.join('／'));
     if (/^#\/(day\/|$)|^$/.test(location.hash)) route();
   }
 }

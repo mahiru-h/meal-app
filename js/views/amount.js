@@ -5,6 +5,7 @@ import { timingLabel } from '../logic/prefs.js';
 import { entryFromItem } from '../logic/model.js';
 import { NUTRIENTS } from '../logic/nutrition.js';
 import { searchProducts, fetchProduct, BusyError } from '../off.js';
+import { getKey, estimateProducts } from '../ai.js';
 import { itemFromOFF, productKey, GRAM_OPTIONS, optionsFor } from '../logic/model.js';
 
 export function render(root, { date, timing, group }) {
@@ -48,7 +49,9 @@ export function render(root, { date, timing, group }) {
       h('div', { class: 'entry-name big' }, item.kind === 'dish' ? item.menuName || item.dishType : item.name),
       h('div', { class: 'muted' }, item.kind === 'dish' ? `料理名: ${item.dishType}` : item.seller ? `販売者名: ${item.seller}` : ''),
       h('p', { class: 'small muted' }, `${item.base || ''} あたり: ${per}`),
-      item.estimated ? h('p', { class: 'small muted' }, '栄養は料理名の既定値による概算です') : null),
+      item.estimated ? h('p', { class: 'small muted' }, '栄養は料理名の既定値による概算です') : null,
+      item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養は AI による推定です（パッケージの表示と違う場合は記録の編集から選び直せます）') : null,
+      item.warning ? h('p', { class: 'small', style: { color: 'var(--warn)' } }, `注意: ${item.warning}`) : null),
     h('h2', { class: 'pad' }, '量を選ぶ'),
     h('div', { class: 'options' }, opts.main.map(optionButton)),
     opts.more.length
@@ -59,15 +62,17 @@ export function render(root, { date, timing, group }) {
   );
 }
 
-/** Open Food Facts で商品を探す */
+/** 初めての商品を判定する: AI（キー登録時）と Open Food Facts を同時に検索し、届いた順に表示する */
 export async function renderOFF(root, { date, timing, group }) {
   const q = nav.state.offQuery || { name: '', seller: '' };
   const replaceEntry = nav.state.offReplace || null; // 栄養未取得の記録を補完する場合
   const back = replaceEntry ? `#/edit/${replaceEntry.id}` : `#/entry/${date}/${timing}/${group}`;
+  const hasKey = !!(await getKey());
 
   const nameInput = h('input', { type: 'text', value: q.name, placeholder: '商品名' });
   const sellerInput = h('input', { type: 'text', value: q.seller, placeholder: '販売者名（任意）' });
-  const results = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, '検索しています…'));
+  const aiBox = h('div', { class: 'list' });
+  const dbBox = h('div', { class: 'list' });
 
   const pick = async (item) => {
     if (replaceEntry) {
@@ -83,17 +88,46 @@ export async function renderOFF(root, { date, timing, group }) {
     go(`#/amount/${date}/${timing}/${group}`);
   };
 
+  const card = (title, sub, right, onclick, tag) => h('button', { class: 'row-toggle', onclick },
+    h('span', { class: 'grow' }, h('span', { class: 'entry-name' }, title, tag ? h('span', { class: 'tag' }, tag) : null), sub ? h('span', { class: 'entry-sub' }, sub) : null),
+    h('span', { class: 'price' }, right));
+
+  let runId = 0;
   const run = async () => {
+    const id = ++runId;
     q.name = nameInput.value.trim();
     q.seller = sellerInput.value.trim();
     if (!q.name) return;
-    mount(results, h('p', { class: 'muted pad' }, '検索しています…'));
+
+    // AI
+    if (hasKey) {
+      mount(aiBox, h('p', { class: 'muted pad' }, 'AI が商品を判定しています…（10 秒ほど）'));
+      estimateProducts(q.name, q.seller, { onStatus: (m) => { if (id === runId) mount(aiBox, h('p', { class: 'muted pad' }, m)); } })
+        .then(({ results }) => {
+          if (id !== runId) return;
+          mount(aiBox, results.length
+            ? results.map(({ item }) => card(
+              item.name,
+              [item.maker, item.options.slice(0, 2).map((o) => o.label).join(' / '), item.warning].filter(Boolean).join('・'),
+              `${Math.round(item.nut.kcal)} kcal/100g`,
+              () => pick(item),
+              'AI 推定'))
+            : h('p', { class: 'muted pad' }, 'AI は該当する商品を挙げませんでした。'));
+        })
+        .catch((e) => { if (id === runId) mount(aiBox, h('p', { class: 'muted pad' }, `AI で判定できませんでした（${e.message}）。下のデータベースの結果から選べます。`)); });
+    }
+
+    // データベース（Open Food Facts）
+    mount(dbBox, h('p', { class: 'muted pad' }, 'データベースを検索しています…'));
     try {
-      const list = await searchProducts(q.name, q.seller);
-      mount(results, ...(list.length
-        ? list.map(({ p, title, kcal }) => h('button', {
-          class: 'row-toggle',
-          onclick: async (ev) => {
+      const list = (await searchProducts(q.name, q.seller)).slice(0, 8);
+      if (id !== runId) return;
+      mount(dbBox, list.length
+        ? list.map(({ p, title, kcal }) => card(
+          title,
+          [p.brands, p.quantity].filter(Boolean).join('・'),
+          kcal != null ? `${Math.round(kcal)} kcal/100g` : '栄養は選択時に取得',
+          async (ev) => {
             let prod = p;
             if (kcal == null) {
               ev.currentTarget.classList.add('on');
@@ -101,28 +135,28 @@ export async function renderOFF(root, { date, timing, group }) {
             }
             pick(itemFromOFF(prod, q.seller));
           },
-        },
-        h('span', { class: 'grow' }, h('span', { class: 'entry-name' }, title), h('span', { class: 'entry-sub' }, [p.brands, p.quantity].filter(Boolean).join('・'))),
-        h('span', { class: 'price' }, kcal != null ? `${Math.round(kcal)} kcal/100g` : '栄養は選択時に取得')))
-        : [h('p', { class: 'muted pad' }, '見つかりませんでした。パッケージに書かれている表記（日本の商品は日本語、ドイツの商品はドイツ語）で再検索してください。販売者名を入れると絞り込めます。')]));
+          '登録値'))
+        : h('p', { class: 'muted pad' }, '該当する登録はありませんでした。'));
     } catch (e) {
-      mount(results, h('p', { class: 'muted pad' }, e instanceof BusyError ? e.message : `検索できませんでした（${e.message}）。`));
+      if (id === runId) mount(dbBox, h('p', { class: 'muted pad' }, e instanceof BusyError ? e.message : `検索できませんでした（${e.message}）。`));
     }
   };
 
   const fallback = replaceEntry ? null : h('button', {
     class: 'btn ghost wide',
     onclick: () => pick({ key: productKey(nameInput.value.trim(), sellerInput.value.trim()), kind: 'product', name: nameInput.value.trim(), seller: sellerInput.value.trim(), nut: null, options: GRAM_OPTIONS, base: '100g', source: 'user' }),
-  }, '見つからないので栄養なしで記録（後で設定）');
+  }, '見つからないので栄養なしで記録（オンライン時に AI で自動補完）');
 
-  mount(root, 
-    header('商品を探す', { back }),
+  mount(root,
+    header('商品を判定', { back }),
     h('section', { class: 'card' },
-      h('p', { class: 'small muted' }, 'Open Food Facts（無料の食品データベース）で検索します。大まかな商品名で構いません。日本の商品は日本語（ひらがな・カタカナどちらでも可）で探せます。'),
       h('div', { class: 'grid2' }, nameInput, sellerInput),
       h('button', { class: 'btn primary wide', onclick: run }, '再検索')),
-    results,
-    fallback,
+    hasKey ? h('h2', { class: 'pad' }, 'AI の判定') : h('p', { class: 'pad small muted' }, '設定画面で AI 検索（Gemini）のキーを登録すると、大まかな商品名から AI が判定します。'),
+    hasKey ? aiBox : null,
+    h('h2', { class: 'pad' }, 'データベース（Open Food Facts）の登録値'),
+    dbBox,
+    h('div', { class: 'pad' }, fallback),
   );
   run();
 }

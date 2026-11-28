@@ -246,6 +246,7 @@ const fmtCount = (n) => (n === 0.5 ? '1/2' : String(n));
 export function optionsFor(item) {
   const own = item.options && item.options.length ? item.options : GRAM_OPTIONS;
   if (item.kind !== 'product' || item.source === 'seed' || item.source === 'import') return { main: own, more: [] };
+  if (item.source === 'ai') return { main: own, more: item.more || [] }; // AI が「1 回に食べる単位」を決めている
   const kind = noodleKind(item);
   if (!kind) return { main: own, more: [] };
   const g = item.packG;

@@ -8,7 +8,7 @@ import { itemFromImport } from '../logic/model.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
-import { getKey, setKey, getModel, connect, estimateProducts } from '../ai.js';
+import { getKey, setKey, getModels, connect, estimateProducts } from '../ai.js';
 import { AI_TESTS, withinTolerance } from '../logic/ai.js';
 
 export async function render(root) {
@@ -16,7 +16,7 @@ export async function render(root) {
   const t = dailyTargets(s);
   const status = await mensaStatus();
   const aiKey = await getKey();
-  const aiModel = await getModel();
+  const aiModel = (await getModels()).join(' → ');
 
   const num = (key, label, unit, step = 1) => {
     const el = h('input', {
@@ -120,31 +120,39 @@ function aiSection(key, model, rerender) {
     disabled: !key,
     onclick: async () => {
       testBtn.disabled = true;
-      const rows = [];
-      let pass = 0;
+      let returned = 0;
+      let within = 0;
+      let unitOk = 0;
+      const head = h('p', { class: 'muted' }, `精度テスト中…（${AI_TESTS.length} 件、1〜2 分かかります）`);
       const table = h('div', { class: 'list' });
-      log.replaceChildren(h('p', { class: 'muted' }, `精度テスト中…（${AI_TESTS.length} 件、1 分ほどかかります）`), table);
+      log.replaceChildren(head, table);
       for (const t of AI_TESTS) {
         const t0 = performance.now();
-        let line;
-        try {
-          const res = await estimateProducts(t.name, t.seller);
-          const top = res[0];
-          const kcal = top ? top.raw.kcal : null;
-          const ok = kcal != null && withinTolerance(kcal, t.kcal);
-          if (ok) pass++;
-          line = h('div', { class: `entry${ok ? '' : ' warn'}` },
-            h('span', { class: 'entry-main' },
-              h('span', { class: 'entry-name' }, `${ok ? '合格' : '不合格'}：${t.name}`),
-              h('span', { class: 'entry-sub' }, `AI: ${top ? `${top.item.name}・${Math.round(kcal)} kcal・量 ${top.item.options[0].label}・確からしさ ${top.item.confidence}` : '候補なし'}／確認済みの値: ${t.kcal} kcal（${t.ref}）・${((performance.now() - t0) / 1000).toFixed(1)} 秒`)));
-        } catch (e) {
-          line = h('div', { class: 'entry warn' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, `エラー：${t.name}`), h('span', { class: 'entry-sub' }, e.message)));
-        }
-        rows.push(line);
+        const status = h('span', { class: 'entry-sub' }, '問い合わせ中…');
+        const line = h('div', { class: 'entry' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, t.name), status));
         table.append(line);
+        try {
+          const { model: used, results } = await estimateProducts(t.name, t.seller, { onStatus: (m) => { status.textContent = m; } });
+          const top = results[0];
+          if (!top) throw new Error('候補なし');
+          returned++;
+          const kcal = top.raw.kcal;
+          const ok = withinTolerance(kcal, t.kcal);
+          const uok = (top.raw.servingUnit || '') === t.unit;
+          if (ok) within++;
+          if (uok) unitOk++;
+          line.classList.toggle('warn', !ok || !uok);
+          line.firstChild.firstChild.textContent = `${ok ? '値 合格' : '値 不合格'}・${uok ? '単位 合格' : '単位 不合格'}：${t.name}`;
+          status.textContent = `AI: ${top.item.name}・${Math.round(kcal)} kcal/100g（確認済み ${t.kcal}、差 ${Math.round(((kcal - t.kcal) / t.kcal) * 100)}%）・量 ${top.item.options.map((o) => o.label).slice(0, 2).join(' / ')}${top.item.warning ? `・注意: ${top.item.warning}` : ''}・${used}・${((performance.now() - t0) / 1000).toFixed(1)} 秒`;
+        } catch (e) {
+          line.classList.add('warn');
+          line.firstChild.firstChild.textContent = `エラー：${t.name}`;
+          status.textContent = e.message;
+        }
         await new Promise((r) => setTimeout(r, 1500)); // 無料枠の 1 分あたり上限に配慮
       }
-      log.firstChild.textContent = `精度テストの結果: ${pass} / ${AI_TESTS.length} 件が ±20% 以内`;
+      const pass = returned === AI_TESTS.length && within >= AI_TESTS.length - 1 && unitOk >= AI_TESTS.length - 1;
+      head.textContent = `受け入れ確認: ${pass ? '合格' : '不合格'}（結果が返った ${returned}/${AI_TESTS.length}・値が ±20% 以内 ${within}/${AI_TESTS.length}・単位が正しい ${unitOk}/${AI_TESTS.length}）`;
       testBtn.disabled = false;
     },
   }, '精度テスト');
@@ -160,9 +168,9 @@ function aiSection(key, model, rerender) {
         await setKey(k);
         log.textContent = '接続を確認しています…';
         try {
-          const m = await connect(k);
+          const ms = await connect(k);
           toast('接続できました');
-          log.textContent = `接続できました（使用モデル: ${m}）`;
+          log.textContent = `接続できました（使用モデル: ${ms.join(' → ')}）`;
           rerender();
         } catch (e) {
           log.textContent = `接続できませんでした: ${e.message}`;
@@ -171,6 +179,7 @@ function aiSection(key, model, rerender) {
     }, '保存して接続テスト')),
     h('div', { class: 'row gap', style: { marginTop: '8px' } },
       testBtn,
+      key ? h('button', { class: 'btn ghost', onclick: async () => { await connect(key).then(() => rerender()).catch((e) => toast(e.message)); } }, 'モデルを再確認') : null,
       key ? h('button', { class: 'btn ghost', onclick: async () => { await setKey(''); toast('キーを削除しました'); rerender(); } }, 'キーを削除') : null),
     h('p', { class: 'small muted' }, '送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
     log);

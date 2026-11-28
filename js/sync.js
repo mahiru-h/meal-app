@@ -1,9 +1,10 @@
 // Mensa・TU cafe メニューの取得・端末内キャッシュ・照合待ち記録の自動照合
 import { db } from './db.js';
-import { state, addEntries, deleteEntries, updateEntry } from './store.js';
+import { state, addEntries, deleteEntries, updateEntry, saveItem } from './store.js';
 import { isoWeek, toKey, addDays } from './logic/dates.js';
 import { matchPrice } from './logic/mensa.js';
-import { mensaEntries } from './logic/model.js';
+import { mensaEntries, entryFromItem } from './logic/model.js';
+import { getKey, estimateProducts } from './ai.js';
 
 // 店舗ごとの置き場所。IndexedDB のキーは Mensa が週（従来どおり）、cafe は 'cafe:週'
 const PLACES = {
@@ -79,7 +80,13 @@ export function sync() {
       }
     }
     const resolved = await resolvePending();
-    return { fetched, resolved };
+    let aiFilled = 0;
+    try {
+      if (navigator.onLine) aiFilled = await fillMissingNutrition();
+    } catch (e) {
+      console.warn('AI fill failed', e);
+    }
+    return { fetched, resolved, aiFilled };
   })().finally(() => (running = null)));
 }
 
@@ -125,4 +132,30 @@ export async function resolvePending() {
     }
   }
   return resolved;
+}
+
+/**
+ * オフラインなどで「栄養なし」で記録した市販品を、オンライン時に AI で補う（1 回の同期で最大 3 件）。
+ * 量は記録時に選んだもの（100 g に対する倍率）をそのまま使う。
+ */
+export async function fillMissingNutrition(limit = 3) {
+  if (!(await getKey())) return 0;
+  const targets = state.entries.filter((e) => e.type === 'product' && e.status === 'nutrition-missing' && !e.aiTried).slice(0, limit);
+  let n = 0;
+  for (const e of targets) {
+    try {
+      const { results } = await estimateProducts(e.product, e.seller);
+      const top = results[0];
+      if (!top) { await updateEntry({ ...e, aiTried: Date.now() }); continue; }
+      const item = { ...top.item, key: e.itemKey || top.item.key, name: e.product, seller: e.seller || top.item.seller };
+      await saveItem(item);
+      const fresh = entryFromItem({ date: e.date, timing: e.timing, group: e.group, item, option: { label: e.amountLabel, f: e.factor || 1 } });
+      await updateEntry({ ...e, ...fresh, id: e.id, createdAt: e.createdAt, status: 'ok', aiAuto: true });
+      n++;
+    } catch (err) {
+      if (err?.auth) return n; // キーの問題は続けても失敗する
+      // 混雑などは次回の同期で再挑戦する
+    }
+  }
+  return n;
 }

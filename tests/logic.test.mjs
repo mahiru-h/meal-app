@@ -345,27 +345,37 @@ test('入力のほうが長い場合の一致（お茶づけ海苔 → お茶づ
   assert.equal(rankCandidates('お茶づけ', cands, { counts: new Map(), total: 0 })[0].text, 'お茶づけ海苔（永谷園）');
 });
 
-import { pickModel, itemFromAI, consistency, buildPrompt } from '../js/logic/ai.js';
+import { pickModels, itemFromAI, consistency, buildPrompt } from '../js/logic/ai.js';
 
-test('AI: モデル選択と候補の変換', () => {
+test('AI: モデルの優先順と候補の変換', () => {
   const models = [
-    { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
-    { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
-    { name: 'models/gemini-3.6-flash-preview', supportedGenerationMethods: ['generateContent'] },
-    { name: 'models/gemini-3.5-flash-image', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.8-flash-lite', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.9-flash-preview', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.8-flash-image', supportedGenerationMethods: ['generateContent'] },
     { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
   ];
-  assert.equal(pickModel(models), 'gemini-3.5-flash'); // プレビュー版より正式版を優先
-  assert.equal(pickModel([]), null);
-  const c = { name: 'お茶づけ海苔', nameJa: 'お茶づけ海苔', maker: '永谷園', unit: '袋', unitGrams: 6.5, kcal: 246, protein: 21.5, fat: 3.1, carbs: 35.4, salt: 36.3, confidence: 0.8 };
-  assert.ok(consistency(c) < 0.25);
+  assert.deepEqual(pickModels(models), ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.9-flash-preview']);
+  assert.deepEqual(pickModels([]), []);
+
+  // パンは「枚」、パッケージ全体は別の選択肢
+  const bread = itemFromAI({ name: 'Harry 1688 Steinofenbrot', maker: 'Harry', servingUnit: '枚', servingGrams: 56, packageGrams: 500, kcal: 221, protein: 7.1, fat: 1.5, carbs: 42, salt: 0.9 }, 'Rewe');
+  assert.deepEqual(bread.options.map((o) => o.label), ['1枚（56g）', '2枚（112g）', '3枚（168g）', '1パック全部（500g）']);
+  assert.equal(bread.seller, 'Rewe');
+  assert.equal(bread.warning, '');
+  assert.equal(optionsFor(bread).main, bread.options); // AI の単位をそのまま使う
+  assert.ok(optionsFor(bread).more.length > 0);
+
+  const c = { name: 'お茶づけ海苔', nameJa: 'お茶づけ海苔', maker: '永谷園', servingUnit: '袋', servingGrams: 6.5, packageGrams: 19.5, kcal: 246, protein: 21.5, fat: 3.1, carbs: 35.4, salt: 36.3 };
   const item = itemFromAI(c, '');
   assert.equal(item.name, 'お茶づけ海苔');
   assert.equal(item.seller, '永谷園');
   assert.equal(item.options[1].label, '1袋（6.5g）');
   assert.equal(Math.round(item.nut.kcal * item.options[1].f), 16);
-  assert.equal(item.source, 'ai');
-  // PFC と kcal が食い違う候補は確からしさを下げる
-  assert.ok(itemFromAI({ ...c, kcal: 900 }, '').confidence < item.confidence);
-  assert.ok(buildPrompt('茶づけ', '永谷園').includes('永谷園'));
+  assert.ok(consistency(c) < 0.25);
+  // PFC と kcal が食い違う候補には注意を出す。ただしビール（アルコール）は対象外
+  assert.ok(itemFromAI({ ...c, kcal: 900 }, '').warning);
+  assert.equal(itemFromAI({ name: 'Kronen Export', maker: 'Kronen', servingUnit: '本', servingGrams: 500, packageGrams: 500, kcal: 42, protein: 0.6, fat: 0, carbs: 2.4, salt: 0 }, '').warning, '');
+  assert.ok(buildPrompt('茶づけ', '永谷園').includes('1 回に食べる単位'));
 });
+
