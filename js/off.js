@@ -65,8 +65,9 @@ async function fetchJson(url, ms = 8000) {
 
 // Open Food Facts の検索 API（search.openfoodfacts.org）
 // ※ 従来の cgi/search.pl は github.io 上のアプリからの通信を受け付けない（すぐに Load failed になる）ため使わない
-async function searchNew(q) {
-  const j = await fetchJson(`https://search.openfoodfacts.org/search?${new URLSearchParams({ q, page_size: '30', fields: FIELDS })}`);
+// langs を指定しないと日本語の商品名は部分一致しない（例:「茶づけ」で「梅干茶づけ」が出ない）
+async function searchNew(q, langs = 'de,en') {
+  const j = await fetchJson(`https://search.openfoodfacts.org/search?${new URLSearchParams({ q, langs, page_size: '30', fields: FIELDS })}`);
   return j ? (j.hits || []).map(normalizeHit) : null;
 }
 
@@ -109,7 +110,9 @@ export async function searchProducts(name, seller) {
 
   const cjk = hasCJK(name);
   if (cjk) {
-    add(await searchNew(japaneseQuery(name)));
+    if (seller) add(await searchNew(`${name} ${seller}`, 'ja'));
+    if (found.length < 5) add(await searchNew(name, 'ja'));
+    if (found.length < 3) add(await searchNew(japaneseQuery(name), 'ja'));
   } else {
     if (seller) add(await searchNew(`${name} ${seller}`));
     if (found.length < 5) add(await searchNew(name));
