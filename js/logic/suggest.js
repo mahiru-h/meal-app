@@ -21,6 +21,8 @@ export function matchScore(query, text) {
   if (t.startsWith(q)) return 0.9;
   const i = t.indexOf(q);
   if (i >= 0) return 0.75 - Math.min(i, 10) * 0.01;
+  // 候補名が入力に含まれる（例: 入力「お茶づけ海苔」→ 商品名「お茶づけ」）
+  if (t.length >= 2 && q.includes(t)) return 0.5 + 0.35 * (t.length / q.length);
   // 順番どおりに文字が含まれるか（ゆるい一致）
   let j = 0;
   for (const ch of t) if (ch === q[j]) j++;

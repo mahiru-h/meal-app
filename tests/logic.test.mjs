@@ -333,3 +333,14 @@ test('TU cafe（food fakultät）', async () => {
   assert.deepEqual(show('dinner'), ['cafe', 'home', 'others']);
   assert.deepEqual(show('breakfast'), ['home', 'others']);
 });
+
+test('入力のほうが長い場合の一致（お茶づけ海苔 → お茶づけ）', () => {
+  assert.ok(matchScore('お茶づけ海苔', 'お茶づけ') > matchScore('お茶づけ海苔', '永谷園のさけ茶づけ'));
+  assert.ok(matchScore('お茶づけ海苔', 'お茶づけ') > matchScore('お茶づけ海苔', 'クリーミーカレー茶づけ'));
+  const item = itemFromOFF({ code: '4902388005201', product_name: 'お茶づけ', brands: '永谷園', serving_size: '6.5 g', nutriments: { 'energy-kcal_100g': 246.15, proteins_100g: 21.5, fat_100g: 3.1, carbohydrates_100g: 35.4, salt_100g: 36.3 } }, '永谷園');
+  assert.equal(item.options[0].label, '1食分（6.5g）');
+  assert.equal(Math.round(item.nut.kcal * item.options[0].f), 16);
+  const cat = buildCatalog(dishes, foods, []);
+  const cands = [...cat.values()].filter((i) => i.kind === 'product').map((p) => ({ key: p.key, text: p.name, alt: [p.seller, ...(p.alt || [])], item: p, boost: p.boost }));
+  assert.equal(rankCandidates('お茶づけ', cands, { counts: new Map(), total: 0 })[0].text, 'お茶づけ海苔（永谷園）');
+});

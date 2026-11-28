@@ -127,7 +127,7 @@ export async function searchProducts(name, seller) {
     .map((p) => {
       const title = p.product_name_de || p.product_name || p.product_name_en || p.product_name_ja || '';
       const kcal = kcalOf(p);
-      const score = Math.max(...variants.map((v) => matchScore(v, `${title} ${p.brands || ''}`))) * 0.6
+      const score = Math.max(...variants.map((v) => Math.max(matchScore(v, title), matchScore(v, `${title} ${p.brands || ''}`) * 0.9))) * 0.6
         + sellerMatch(seller, p) * 0.4
         + ((p.countries_tags || []).includes(home) ? 0.1 : 0)
         + (kcal != null ? 0.05 : 0);

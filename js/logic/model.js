@@ -128,7 +128,8 @@ export function itemFromOFF(p, sellerInput) {
   const hasEnergy = n['energy-kcal_100g'] != null || n.energy_100g != null;
   const nut = hasEnergy ? round(fromArray([kcal, num(n.proteins_100g), num(n.fat_100g), num(n.carbohydrates_100g), num(n.fiber_100g), 0, num(n.salt_100g)])) : null;
   const options = [...GRAM_OPTIONS];
-  const serving = Number(p.serving_quantity);
+  const servingMatch = String(p.serving_size || '').replace(',', '.').match(/(\d+(?:\.\d+)?)\s*g\b/i);
+  const serving = Number(p.serving_quantity) || (servingMatch ? Number(servingMatch[1]) : 0);
   if (serving > 0) options.unshift({ label: `1食分（${serving}g）`, f: serving / 100 });
   const pack = Number(p.product_quantity);
   if (pack > 0 && pack !== serving && pack <= 1000) options.push({ label: `1パック（${pack}g）`, f: pack / 100 });
