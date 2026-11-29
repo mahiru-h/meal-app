@@ -52,6 +52,7 @@ export function render(root, { date, timing, group }) {
       item.estimated ? h('p', { class: 'small muted' }, '栄養は料理名の既定値による概算です') : null,
       item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養と量は AI による仮の値です。アプリを開いている間に Web で確認し、正しい値に自動で置き換えます（設定画面の「商品データの確認」）。') : null,
       item.source === 'curated' ? h('p', { class: 'small muted' }, `確認済みのデータ${item.checked ? `（${item.checked} 確認）` : ''}`) : null,
+      item.reverify ? h('p', { class: 'small muted' }, '正しい値を確認し直しています（設定画面の「商品データの確認」）。終わると、この記録も自動で置き換わります。') : null,
       item.warning ? h('p', { class: 'small', style: { color: 'var(--warn)' } }, `注意: ${item.warning}`) : null),
     h('h2', { class: 'pad' }, '量を選ぶ'),
     h('div', { class: 'options' }, opts.main.map(optionButton)),

@@ -577,3 +577,18 @@ test('内容量が商品名にあれば、1 回分が書かれていなくても
   // 以前の「推定です」の要確認は確認し直す
   assert.ok(needsRejudge({ state: 'review', reasons: ['確認できた出典が 1 つだけです', '1 回分の量がページに書かれていないため推定です'] }));
 });
+
+import { productKey as pKey } from '../js/logic/model.js';
+test('確認済みの品目の古い写しは、確認し直し中に表示されない', async () => {
+  const dishes = JSON.parse(await readFile(new URL('../data/dishes.json', import.meta.url)));
+  const foods = { items: [] };
+  const key = pKey('葛うどん', '天極堂');
+  const oldCopy = { key, kind: 'product', name: '葛うどん', seller: '天極堂', nut: { kcal: 348 }, options: [{ label: '1玉（約200g）', f: 2 }], source: 'curated', lastOption: '150g' };
+  // 確認し直し中（確認済みデータなし）: 古い写しは使わない
+  assert.equal(buildCatalog(dishes, foods, [oldCopy], { items: [] }).get(key), undefined);
+  // 新しい確認済みデータがあれば、それを前回の量つきで使う
+  const fresh = { name: '葛うどん', seller: '天極堂', per100: [348, 7.8, 0.8, 77.3, 0, 0, 1], options: [{ label: '1食（80g）', f: 0.8 }] };
+  const it = buildCatalog(dishes, foods, [oldCopy], { items: [fresh] }).get(key);
+  assert.equal(it.options[0].label, '1食（80g）');
+  assert.equal(it.lastOption, '150g');
+});

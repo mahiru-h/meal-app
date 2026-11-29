@@ -67,7 +67,9 @@ export function buildCatalog(dishes, foods, saved = [], products = null) {
     const key = productKey(f.name, f.seller);
     map.set(key, { key, kind: 'product', name: f.name, seller: f.seller || '', alt: f.alt || [], boost: f.boost || 0, nut: fromArray(f.per100), options: f.options || GRAM_OPTIONS, base: f.perLabel || '100g', source: 'seed' });
   }
-  for (const it of saved) map.set(it.key, it);
+  // 確認済みの品目の写し（量を選んだときに前回の量と一緒に保存されたもの）は使わない。
+  // 確認済みのデータは products からだけ取る（確認し直し中に古い写しが残って表示されないように）
+  for (const it of saved) if (it.source !== 'curated') map.set(it.key, it);
   // URL から確認して登録した商品（data/products.json）を最優先にする。
   // 同じ名前の仮登録（AI 推定・栄養なし）は候補から外す
   for (const c of curatedItems(products)) {

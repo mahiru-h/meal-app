@@ -19,7 +19,7 @@ export function itemForEntry(e) {
     return { ...resolveDish(state.dishes, dishItems, e.dishType, e.menuName), lastOption: found?.lastOption };
   }
   return {
-    key, kind: 'product', name: e.product, seller: e.seller || '', source: 'user',
+    key, kind: 'product', name: e.product, seller: e.seller || '', source: 'user', reverify: e.itemSource === 'reverify',
     nut: e.nut && e.factor ? Object.fromEntries(Object.entries(e.nut).map(([k, v]) => [k, v / e.factor])) : null,
     options: GRAM_OPTIONS, base: '100g',
   };
