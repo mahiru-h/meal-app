@@ -379,3 +379,36 @@ test('AI: モデルの優先順と候補の変換', () => {
   assert.ok(buildPrompt('茶づけ', '永谷園').includes('1 回に食べる単位'));
 });
 
+
+import { curatedItems, findCurated, remapOption, curateEntries } from '../js/logic/model.js';
+
+test('URL から登録した確認済みデータが仮の値より優先され、過去の記録も置き換わる', () => {
+  const products = { items: [{ name: 'Harry 1688 Steinofenbrot', seller: 'Rewe', alt: ['Steinofenbrot', 'シュタインオーフェンブロート'], per100: [220, 7.1, 1.5, 42, 5.2, 0, 0.9], options: [{ label: '1枚（56g）', f: 0.56 }, { label: '2枚（112g）', f: 1.12 }], url: 'https://example.com/harry', checked: '2026-11-29' }] };
+  const curated = curatedItems(products);
+  assert.equal(findCurated(curated, 'steinofenbrot').name, 'Harry 1688 Steinofenbrot');
+  assert.equal(findCurated(curated, 'Brot'), null);
+
+  // AI の仮登録（1枚 50g）はカタログから外れ、確認済み（1枚 56g）になる
+  const aiItem = { key: 'p:steinofenbrot|rewe', kind: 'product', name: 'Steinofenbrot', seller: 'Rewe', nut: { kcal: 240 }, options: [{ label: '1枚（50g）', f: 0.5 }], source: 'ai' };
+  const cat = buildCatalog(dishes, foods, [aiItem], products);
+  assert.ok(!cat.has(aiItem.key));
+  assert.equal([...cat.values()].find((i) => i.source === 'curated').options[0].label, '1枚（56g）');
+
+  // 量は「同じ個数・単位」で対応させる
+  assert.equal(remapOption('2枚（100g）', 1.0, curated[0].options).label, '2枚（112g）');
+  assert.deepEqual(remapOption('150g', 1.5, curated[0].options), { label: '150g', f: 1.5 });
+
+  const entries = [
+    { id: 'a', date: '2026-11-28', timing: 'breakfast', group: 'home', type: 'product', product: 'Steinofenbrot', seller: 'Rewe', itemKey: aiItem.key, amountLabel: '1枚（50g）', factor: 0.5, nut: { kcal: 120 }, status: 'ok', itemSource: 'ai', createdAt: 1 },
+    { id: 'b', date: '2026-11-28', timing: 'breakfast', group: 'home', type: 'product', product: 'Steinofenbrot', seller: '', itemKey: 'p:steinofenbrot|', amountLabel: '100g', factor: 1, nut: null, status: 'nutrition-missing', createdAt: 2 },
+    { id: 'c', date: '2026-11-28', timing: 'breakfast', group: 'home', type: 'product', product: 'Skyr', seller: '', itemKey: 'p:skyr|', amountLabel: '150g', factor: 1.5, nut: { kcal: 95 }, status: 'ok', itemSource: 'seed', createdAt: 3 },
+  ];
+  const updated = curateEntries(entries, curated, new Set());
+  assert.deepEqual(updated.map((e) => e.id), ['a', 'b']);
+  assert.equal(updated[0].amountLabel, '1枚（56g）');
+  assert.equal(updated[0].nut.kcal, Math.round(220 * 0.56));
+  assert.equal(updated[0].itemSource, 'curated');
+  assert.equal(updated[1].status, 'ok');
+  // 2 回目は変更なし
+  assert.equal(curateEntries(entries.map((e) => updated.find((u) => u.id === e.id) || e), curated, new Set()).length, 0);
+});

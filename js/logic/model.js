@@ -54,7 +54,7 @@ export function resolveDish(dishes, dishItems, dishType, menuName) {
 }
 
 /** シードデータ + 端末に保存した品目 → key → item の Map */
-export function buildCatalog(dishes, foods, saved = []) {
+export function buildCatalog(dishes, foods, saved = [], products = null) {
   const map = new Map();
   for (const c of dishes.categories) {
     for (const m of c.menus) {
@@ -68,7 +68,73 @@ export function buildCatalog(dishes, foods, saved = []) {
     map.set(key, { key, kind: 'product', name: f.name, seller: f.seller || '', alt: f.alt || [], boost: f.boost || 0, nut: fromArray(f.per100), options: f.options || GRAM_OPTIONS, base: f.perLabel || '100g', source: 'seed' });
   }
   for (const it of saved) map.set(it.key, it);
+  // URL から確認して登録した商品（data/products.json）を最優先にする。
+  // 同じ名前の仮登録（AI 推定・栄養なし）は候補から外す
+  for (const c of curatedItems(products)) {
+    for (const [k, it] of map) if (it.kind === 'product' && isProvisional(it) && findCurated([c], it.name)) map.delete(k);
+    const prev = saved.find((x) => x.key === c.key);
+    map.set(c.key, { ...c, lastOption: prev?.lastOption });
+  }
   return map;
+}
+
+/* ---------- URL から確認して登録した商品 ---------- */
+
+/** data/products.json（foods.json と同じ形式＋ url・checked）→ 品目 */
+export function curatedItems(products) {
+  return (products?.items || []).map((f) => ({
+    key: productKey(f.name, f.seller), kind: 'product', name: f.name, seller: f.seller || '', alt: f.alt || [],
+    boost: f.boost ?? 0.03, nut: fromArray(f.per100), options: f.options || GRAM_OPTIONS, base: f.perLabel || '100g',
+    source: 'curated', url: f.url || '', checked: f.checked || '',
+  }));
+}
+
+/** 仮の品目: AI 推定、栄養なしの手入力（データベースの登録値・内蔵データは含めない） */
+export const isProvisional = (it) => it.source === 'ai' || !it.nut;
+
+/** 名前（または別名）が一致する確認済みの品目 */
+export function findCurated(curated, name) {
+  const n = normalize(name);
+  if (!n) return null;
+  return curated.find((c) => [c.name, ...(c.alt || [])].some((a) => normalize(a) === n)) || null;
+}
+
+/** 「1袋（6.5g）」→「1袋」のように、個数と単位を取り出す */
+const countUnit = (label) => {
+  const m = String(label || '').match(/^(1\/2|1\/3|1\/4|\d+(?:\.\d+)?)\s*([^\s（(\d]+)/);
+  return m ? `${m[1]}${m[2]}` : null;
+};
+
+/** 以前選んだ量を、新しい品目の選択肢に対応させる（同じ個数・単位 → なければ同じ重さ） */
+export function remapOption(label, factor, options) {
+  const exact = options.find((o) => o.label === label);
+  if (exact) return exact;
+  const cu = countUnit(label);
+  if (cu) {
+    const hit = options.find((o) => countUnit(o.label) === cu);
+    if (hit) return hit;
+  }
+  return { label, f: factor || 1 };
+}
+
+/**
+ * 仮の値で記録した市販品のうち、確認済みの商品が登録されたものを置き換える。
+ * @param {Set<string>} provisionalKeys 仮の品目の key（以前の版で記録したもの用）
+ * @returns 更新後の記録の配列（変更があったものだけ）
+ */
+export function curateEntries(entries, curated, provisionalKeys = new Set()) {
+  const out = [];
+  for (const e of entries) {
+    if (e.type !== 'product' || e.itemSource === 'curated') continue;
+    const provisional = e.status === 'nutrition-missing' || e.itemSource === 'ai' || provisionalKeys.has(e.itemKey);
+    if (!provisional) continue;
+    const c = findCurated(curated, e.product);
+    if (!c) continue;
+    const option = remapOption(e.amountLabel, e.factor, c.options);
+    const fresh = entryFromItem({ date: e.date, timing: e.timing, group: e.group, item: c, option });
+    out.push({ ...e, ...fresh, id: e.id, createdAt: e.createdAt });
+  }
+  return out;
 }
 
 /** 新しい献立（表にないもの）を料理名の既定値で作る */
@@ -165,6 +231,7 @@ export function entryFromItem({ date, timing, group, item, option }) {
     factor: f,
     nut: item.nut ? round(scale(item.nut, f)) : null,
     status: item.nut ? 'ok' : 'nutrition-missing',
+    itemSource: item.source || '',
     createdAt: Date.now(),
   };
 }

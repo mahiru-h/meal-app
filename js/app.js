@@ -86,6 +86,7 @@ async function start() {
   window.addEventListener('offline', setOnline);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') backgroundSync(); });
   await route();
+  if (state.curatedApplied) toast(`確認済みの商品データで ${state.curatedApplied} 件の記録を正しい値に置き換えました`);
   backgroundSync();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) {

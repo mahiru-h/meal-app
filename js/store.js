@@ -1,6 +1,6 @@
 // アプリ全体の状態（記録はメモリに全件保持。1 年分でも数千件なので軽い）
 import { db } from './db.js';
-import { buildCatalog } from './logic/model.js';
+import { buildCatalog, curatedItems, curateEntries, isProvisional } from './logic/model.js';
 import { DEFAULT_TEMPLATE, EXCLUSIONS } from './logic/prefs.js';
 import { toKey } from './logic/dates.js';
 
@@ -33,10 +33,11 @@ async function loadJson(path) {
 }
 
 export async function init() {
-  const [dishes, foods, recipes, entries, items, settings] = await Promise.all([
+  const [dishes, foods, recipes, products, entries, items, settings] = await Promise.all([
     loadJson('data/dishes.json'),
     loadJson('data/foods.json'),
     loadJson('data/recipes.json'),
+    loadJson('data/products.json').catch(() => ({ items: [] })),
     db.all('entries'),
     db.all('items'),
     db.kvGet('settings', null),
@@ -47,11 +48,24 @@ export async function init() {
   state.entries = entries;
   state.savedItems = items;
   state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  state.products = products;
   rebuildCatalog();
+  state.curatedApplied = await applyCurated();
+}
+
+/** 確認済みの商品が増えていたら、仮の値で記録したものを置き換える（起動時） */
+async function applyCurated() {
+  const provisionalKeys = new Set(state.savedItems.filter(isProvisional).map((it) => it.key));
+  const updated = curateEntries(state.entries, curatedItems(state.products), provisionalKeys);
+  if (!updated.length) return 0;
+  await db.putMany('entries', updated);
+  const byId = new Map(updated.map((e) => [e.id, e]));
+  state.entries = state.entries.map((e) => byId.get(e.id) || e);
+  return updated.length;
 }
 
 export function rebuildCatalog() {
-  state.catalog = buildCatalog(state.dishes, state.foods, state.savedItems);
+  state.catalog = buildCatalog(state.dishes, state.foods, state.savedItems, state.products);
 }
 
 /* ---------- 記録 ---------- */

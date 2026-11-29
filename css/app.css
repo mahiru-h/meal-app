@@ -56,7 +56,7 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .big { font-size: 18px; font-weight: 600; }
 .row { display: flex; align-items: center; }
 .row.between { justify-content: space-between; gap: 8px; }
-.row.gap { gap: 8px; }
+.row.gap { gap: 8px; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .stack.pad { padding: 10px 14px; }

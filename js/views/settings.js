@@ -4,11 +4,11 @@ import { state, saveSettings, saveItems } from '../store.js';
 import { MODES, dailyTargets } from '../logic/nutrition.js';
 import { EXCLUSIONS } from '../logic/prefs.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
-import { itemFromImport } from '../logic/model.js';
+import { itemFromImport, isProvisional, findCurated, curatedItems } from '../logic/model.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
-import { getKey, setKey, getModels, connect, estimateProducts } from '../ai.js';
+import { getKey, setKey, getModels, connect, estimateProducts, getStats } from '../ai.js';
 import { AI_TESTS, withinTolerance } from '../logic/ai.js';
 
 export async function render(root) {
@@ -17,6 +17,7 @@ export async function render(root) {
   const status = await mensaStatus();
   const aiKey = await getKey();
   const aiModel = (await getModels()).join(' → ');
+  const aiStats = await getStats();
 
   const num = (key, label, unit, step = 1) => {
     const el = h('input', {
@@ -92,7 +93,8 @@ export async function render(root) {
         h('button', { class: 'btn', onclick: () => fileInput.click() }, '普段よく食べるものを CSV から取り込む'),
         h('button', { class: 'btn ghost', onclick: () => shareFile('foods-template.csv', FOOD_TEMPLATE) }, '取り込み用テンプレート CSV'),
         fileInput, importLog)),
-    aiSection(aiKey, aiModel, () => render(root)),
+    pendingSection(),
+    aiSection(aiKey, aiModel, () => render(root), aiStats),
     h('section', { class: 'card' },
       h('h2', null, `アプリのバージョン ${APP_VERSION}`),
       h('p', { class: 'small muted' }, '新しい機能が表示されないときに押してください。記録は消えません（オンライン時のみ）。'),
@@ -112,7 +114,7 @@ export async function render(root) {
 
 /* ---------- AI 検索（Gemini）の設定と精度テスト ---------- */
 
-function aiSection(key, model, rerender) {
+function aiSection(key, model, rerender, stats = []) {
   const input = h('input', { type: 'password', placeholder: 'Gemini API キーを貼り付け', autocomplete: 'off', value: '' });
   const log = h('div', { class: 'small' });
   const testBtn = h('button', {
@@ -123,7 +125,8 @@ function aiSection(key, model, rerender) {
       let returned = 0;
       let within = 0;
       let unitOk = 0;
-      const head = h('p', { class: 'muted' }, `精度テスト中…（${AI_TESTS.length} 件、1〜2 分かかります）`);
+      let fastCount = 0;
+      const head = h('p', { class: 'muted' }, `精度テスト中…（${AI_TESTS.length} 件、各 5 秒まで）`);
       const table = h('div', { class: 'list' });
       log.replaceChildren(head, table);
       for (const t of AI_TESTS) {
@@ -132,10 +135,11 @@ function aiSection(key, model, rerender) {
         const line = h('div', { class: 'entry' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, t.name), status));
         table.append(line);
         try {
-          const { model: used, results } = await estimateProducts(t.name, t.seller, { onStatus: (m) => { status.textContent = m; } });
+          const { model: used, results, ms } = await estimateProducts(t.name, t.seller, { fast: true, budgetMs: 5000 });
           const top = results[0];
           if (!top) throw new Error('候補なし');
           returned++;
+          fastCount++;
           const kcal = top.raw.kcal;
           const ok = withinTolerance(kcal, t.kcal);
           const uok = (top.raw.servingUnit || '') === t.unit;
@@ -143,7 +147,7 @@ function aiSection(key, model, rerender) {
           if (uok) unitOk++;
           line.classList.toggle('warn', !ok || !uok);
           line.firstChild.firstChild.textContent = `${ok ? '値 合格' : '値 不合格'}・${uok ? '単位 合格' : '単位 不合格'}：${t.name}`;
-          status.textContent = `AI: ${top.item.name}・${Math.round(kcal)} kcal/100g（確認済み ${t.kcal}、差 ${Math.round(((kcal - t.kcal) / t.kcal) * 100)}%）・量 ${top.item.options.map((o) => o.label).slice(0, 2).join(' / ')}${top.item.warning ? `・注意: ${top.item.warning}` : ''}・${used}・${((performance.now() - t0) / 1000).toFixed(1)} 秒`;
+          status.textContent = `AI: ${top.item.name}・${Math.round(kcal)} kcal/100g（確認済み ${t.kcal}、差 ${Math.round(((kcal - t.kcal) / t.kcal) * 100)}%）・量 ${top.item.options.map((o) => o.label).slice(0, 2).join(' / ')}${top.item.warning ? `・注意: ${top.item.warning}` : ''}・${used}・${(ms / 1000).toFixed(1)} 秒`;
         } catch (e) {
           line.classList.add('warn');
           line.firstChild.firstChild.textContent = `エラー：${t.name}`;
@@ -151,8 +155,8 @@ function aiSection(key, model, rerender) {
         }
         await new Promise((r) => setTimeout(r, 1500)); // 無料枠の 1 分あたり上限に配慮
       }
-      const pass = returned === AI_TESTS.length && within >= AI_TESTS.length - 1 && unitOk >= AI_TESTS.length - 1;
-      head.textContent = `受け入れ確認: ${pass ? '合格' : '不合格'}（結果が返った ${returned}/${AI_TESTS.length}・値が ±20% 以内 ${within}/${AI_TESTS.length}・単位が正しい ${unitOk}/${AI_TESTS.length}）`;
+      const pass = fastCount === AI_TESTS.length && within >= AI_TESTS.length - 1 && unitOk >= AI_TESTS.length - 1;
+      head.textContent = `受け入れ確認: ${pass ? '合格' : '不合格'}（5 秒以内に結果が出た ${fastCount}/${AI_TESTS.length}・値が ±20% 以内 ${within}/${AI_TESTS.length}・単位が正しい ${unitOk}/${AI_TESTS.length}）`;
       testBtn.disabled = false;
     },
   }, '精度テスト');
@@ -181,6 +185,48 @@ function aiSection(key, model, rerender) {
       testBtn,
       key ? h('button', { class: 'btn ghost', onclick: async () => { await connect(key).then(() => rerender()).catch((e) => toast(e.message)); } }, 'モデルを再確認') : null,
       key ? h('button', { class: 'btn ghost', onclick: async () => { await setKey(''); toast('キーを削除しました'); rerender(); } }, 'キーを削除') : null),
-    h('p', { class: 'small muted' }, '送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
+    stats.length ? h('p', { class: 'small muted' }, `入力中の AI 候補の実績（直近 ${stats.length} 回）: 5 秒以内に出た ${stats.filter((x) => x.ok).length} 回・中央値 ${(median(stats.filter((x) => x.ok).map((x) => x.ms)) / 1000).toFixed(1)} 秒`) : null,
+    h('p', { class: 'small muted' }, 'AI の値は仮の値です。正しい値は、商品ページの URL をチャットで送って登録します。送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
     log);
+}
+
+function median(xs) {
+  if (!xs.length) return 0;
+  const a = [...xs].sort((x, y) => x - y);
+  return a[Math.floor(a.length / 2)];
+}
+
+/* ---------- 正しい値の登録待ち（仮の値で記録した商品） ---------- */
+
+function pendingSection() {
+  const curated = curatedItems(state.products);
+  const provisionalKeys = new Set(state.savedItems.filter(isProvisional).map((it) => it.key));
+  const map = new Map();
+  for (const e of state.entries) {
+    if (e.type !== 'product') continue;
+    const provisional = e.status === 'nutrition-missing' || e.itemSource === 'ai' || provisionalKeys.has(e.itemKey);
+    if (!provisional || findCurated(curated, e.product)) continue;
+    const k = `${e.product}|${e.seller || ''}`;
+    const cur = map.get(k) || { name: e.product, seller: e.seller || '', count: 0, last: '' };
+    cur.count++;
+    if (e.date > cur.last) cur.last = e.date;
+    map.set(k, cur);
+  }
+  const list = [...map.values()].sort((a, b) => b.count - a.count || b.last.localeCompare(a.last));
+  const text = list.map((x) => `- ${x.name}${x.seller ? `（${x.seller}）` : ''}：URL `).join('\n');
+  return h('section', { class: 'card' },
+    h('h2', null, `正しい値の登録待ち（${list.length} 件）`),
+    list.length
+      ? [
+        h('p', { class: 'small muted' }, 'AI の仮の値や、栄養なしで記録した商品です。この一覧をコピーし、各商品のページの URL を書き添えてチャットで送ってください。確認した栄養値と 1 回分の量をアプリに登録し、過去の記録も自動で置き換わります。'),
+        h('div', { class: 'entries' }, list.map((x) => h('div', { class: 'entry' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, x.name), h('span', { class: 'entry-sub' }, [x.seller, `${x.count} 回記録`, `最終 ${x.last}`].filter(Boolean).join('・')))))),
+        h('button', {
+          class: 'btn wide',
+          style: { marginTop: '8px' },
+          onclick: async () => {
+            try { await navigator.clipboard.writeText(text); toast('コピーしました'); } catch { toast('コピーできませんでした'); }
+          },
+        }, '一覧をコピー'),
+      ]
+      : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'));
 }

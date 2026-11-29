@@ -50,7 +50,8 @@ export function render(root, { date, timing, group }) {
       h('div', { class: 'muted' }, item.kind === 'dish' ? `料理名: ${item.dishType}` : item.seller ? `販売者名: ${item.seller}` : ''),
       h('p', { class: 'small muted' }, `${item.base || ''} あたり: ${per}`),
       item.estimated ? h('p', { class: 'small muted' }, '栄養は料理名の既定値による概算です') : null,
-      item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養は AI による推定です（パッケージの表示と違う場合は記録の編集から選び直せます）') : null,
+      item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養と量は AI による仮の値です。商品ページの URL をチャットで送ると、確認した正しい値に置き換わります。') : null,
+      item.source === 'curated' ? h('p', { class: 'small muted' }, `確認済みのデータ${item.checked ? `（${item.checked} 確認）` : ''}`) : null,
       item.warning ? h('p', { class: 'small', style: { color: 'var(--warn)' } }, `注意: ${item.warning}`) : null),
     h('h2', { class: 'pad' }, '量を選ぶ'),
     h('div', { class: 'options' }, opts.main.map(optionButton)),
@@ -99,11 +100,11 @@ export async function renderOFF(root, { date, timing, group }) {
     q.seller = sellerInput.value.trim();
     if (!q.name) return;
 
-    // AI
+    // AI（5 秒以内に出た場合だけ表示。待たせない）
     if (hasKey) {
-      mount(aiBox, h('p', { class: 'muted pad' }, 'AI が商品を判定しています…（10 秒ほど）'));
-      estimateProducts(q.name, q.seller, { onStatus: (m) => { if (id === runId) mount(aiBox, h('p', { class: 'muted pad' }, m)); } })
-        .then(({ results }) => {
+      mount(aiBox, h('p', { class: 'muted pad small' }, 'AI 候補を確認中（5 秒まで）…'));
+      estimateProducts(q.name, q.seller, { fast: true, budgetMs: 5000 })
+        .then(({ results, ms }) => {
           if (id !== runId) return;
           mount(aiBox, results.length
             ? results.map(({ item }) => card(
@@ -111,10 +112,10 @@ export async function renderOFF(root, { date, timing, group }) {
               [item.maker, item.options.slice(0, 2).map((o) => o.label).join(' / '), item.warning].filter(Boolean).join('・'),
               `${Math.round(item.nut.kcal)} kcal/100g`,
               () => pick(item),
-              'AI 推定'))
-            : h('p', { class: 'muted pad' }, 'AI は該当する商品を挙げませんでした。'));
+              'AI 推定（仮）'))
+            : h('p', { class: 'muted pad small' }, `AI は候補を挙げませんでした（${(ms / 1000).toFixed(1)} 秒）。`));
         })
-        .catch((e) => { if (id === runId) mount(aiBox, h('p', { class: 'muted pad' }, `AI で判定できませんでした（${e.message}）。下のデータベースの結果から選べます。`)); });
+        .catch((e) => { if (id === runId) mount(aiBox, h('p', { class: 'muted pad small' }, `AI 候補なし（${e.message}）`)); });
     }
 
     // データベース（Open Food Facts）
@@ -145,14 +146,14 @@ export async function renderOFF(root, { date, timing, group }) {
   const fallback = replaceEntry ? null : h('button', {
     class: 'btn ghost wide',
     onclick: () => pick({ key: productKey(nameInput.value.trim(), sellerInput.value.trim()), kind: 'product', name: nameInput.value.trim(), seller: sellerInput.value.trim(), nut: null, options: GRAM_OPTIONS, base: '100g', source: 'user' }),
-  }, '見つからないので栄養なしで記録（オンライン時に AI で自動補完）');
+  }, '見つからないので仮の値で記録（商品ページの URL を送れば後で正しい値に置き換わります）');
 
   mount(root,
     header('商品を判定', { back }),
     h('section', { class: 'card' },
       h('div', { class: 'grid2' }, nameInput, sellerInput),
       h('button', { class: 'btn primary wide', onclick: run }, '再検索')),
-    hasKey ? h('h2', { class: 'pad' }, 'AI の判定') : h('p', { class: 'pad small muted' }, '設定画面で AI 検索（Gemini）のキーを登録すると、大まかな商品名から AI が判定します。'),
+    hasKey ? h('h2', { class: 'pad' }, 'AI の候補（仮の値）') : null,
     hasKey ? aiBox : null,
     h('h2', { class: 'pad' }, 'データベース（Open Food Facts）の登録値'),
     dbBox,

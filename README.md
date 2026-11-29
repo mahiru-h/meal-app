@@ -47,6 +47,7 @@ js/logic/                      計算処理（DOM を使わない。tests/ で�
 js/views/                      各画面
 data/dishes.json               自作料理の栄養の目安
 data/foods.json                汎用の食品データ
+data/products.json             商品ページの URL から確認して登録した商品（最優先。仮の値の記録も起動時に置き換わる）
 data/recipes.json              おすすめ用レシピ
 data/mensa/                    GitHub Actions が蓄積する Mensa メニュー（週ごとの JSON）
 scripts/fetch-mensa.mjs        Mensa 取得スクリプト
