@@ -437,3 +437,71 @@ test('除外は材料の文字で判定し、その日だけの除外も効く',
   // Mensa の料理（英語名）も判定できる
   assert.equal(exclusionHit({ name: 'Mensa: potato stew', mensa: { name: 'potato stew', with: ['breadroll', 'sausage'] } }, { ids: ['pork'] }), '豚肉');
 });
+
+import { pendingProducts, parseVerify, offValues, checkValues, agree, judge, productFrom, mergeProducts, nextToVerify, retryDelay, servingOptions, verifyKey } from '../js/logic/verify.js';
+import { groundingOrder } from '../js/ai.js';
+
+
+test('アプリ内の確認: 判定・登録・置き換え', () => {
+  // 登録待ちの抽出（AI の仮の値と栄養なしの記録。確認済みのものは除く）
+  const entries = [
+    { id: 'a', type: 'product', product: 'お茶づけ海苔', seller: '永谷園', itemSource: 'ai', date: '2026-11-20', amountLabel: '1袋（6.5g）', factor: 0.065, timing: 'lunch', group: 'home' },
+    { id: 'b', type: 'product', product: 'お茶づけ海苔', seller: '永谷園', itemSource: 'ai', date: '2026-11-25', amountLabel: '1袋（6.5g）', factor: 0.065, timing: 'dinner', group: 'home' },
+    { id: 'c', type: 'product', product: 'Foo', seller: '', status: 'nutrition-missing', date: '2026-11-21' },
+    { id: 'd', type: 'product', product: 'Bar', seller: '', itemSource: 'curated', date: '2026-11-21' },
+  ];
+  const pend = pendingProducts(entries, [], []);
+  assert.deepEqual(pend.map((p) => [p.name, p.count]), [['お茶づけ海苔', 2], ['Foo', 1]]);
+
+  // 応答の JSON 取り出し（前後に文章があっても読める）
+  const ai = parseVerify('確認しました。\n```json\n{"found":true,"name":"お茶づけ海苔","kcal":246,"protein":11.3,"fat":1.6,"carbs":46.6,"fiber":2,"salt":32.5,"servingUnit":"袋","servingGrams":6,"servingSource":"label","packageGrams":48,"sourceUrl":"https://www.nagatanien.co.jp/x"}\n```');
+  assert.equal(ai.kcal, 246);
+  assert.equal(parseVerify('見つかりませんでした'), null);
+
+  // Open Food Facts の値（エネルギーが kJ だけでも換算、ナトリウム → 食塩相当量）
+  const off = offValues({ code: '49', product_name: 'お茶づけ海苔', nutriments: { energy_100g: 1029, proteins_100g: 11, fat_100g: 1.5, carbohydrates_100g: 47, sodium_100g: 13 } });
+  assert.equal(Math.round(off.kcal), 246);
+  assert.equal(off.salt, 32.5);
+  assert.ok(off.url.endsWith('/product/49'));
+
+  // 整合チェック
+  assert.deepEqual(checkValues({ kcal: 246, protein: 11.3, fat: 1.6, carbs: 46.6, fiber: 2, salt: 30 }), []);
+  assert.ok(checkValues({ kcal: 500, protein: 5, fat: 2, carbs: 20 }).some((x) => /食い違/.test(x)));
+  assert.deepEqual(checkValues({ kcal: 42, protein: 0.4, fat: 0, carbs: 3.1 }, 'Dortmunder Kronen Export'), []); // アルコールは対象外
+
+  // 2 つの出典が一致 → 自動登録、食い違い → 要確認、出典なし → 見つからない
+  assert.ok(agree(ai, off));
+  assert.equal(judge({ ai, off }).verdict, 'auto');
+  assert.equal(judge({ ai, off: { ...off, kcal: 300 } }).verdict, 'review');
+  assert.equal(judge({ ai, off: null }).verdict, 'review');
+  assert.equal(judge({ ai, off: null, userUrl: 'https://x', urlRead: true }).verdict, 'auto');
+  assert.equal(judge({ ai, off: null, userUrl: 'https://x', urlRead: false }).verdict, 'review');
+  assert.equal(judge({ ai: { found: false }, off: null }).verdict, 'notfound');
+  assert.equal(judge({ ai: { ...ai, kcal: 600 }, off: { ...off, kcal: 600 } }).verdict, 'review'); // 一致していても値が不自然なら自動にしない
+
+  // 量の選択肢（表示にない重さは「約」）
+  assert.equal(servingOptions(ai)[1].label, '1袋（6g）');
+  assert.equal(servingOptions({ ...ai, servingSource: 'estimate' })[1].label, '1袋（約6g）');
+  assert.ok(servingOptions({ servingUnit: '', servingGrams: 0 }).some((o) => /100g/.test(o.label)));
+
+  // 登録 → 過去の仮の記録が同じ個数のまま置き換わる
+  const item = productFrom(pend[0], ai, ai, { url: ai.sourceUrl, checked: '2026-11-29', verifiedBy: 'auto-web', source: 'Web' });
+  const merged = mergeProducts({ items: [] }, [item]);
+  const updated = curateEntries(entries, curatedItems(merged));
+  assert.equal(updated.length, 2);
+  assert.equal(updated[0].amountLabel, '1袋（6g）');
+  assert.equal(Math.round(updated[0].nut.kcal), Math.round(246 * 0.06));
+  assert.equal(pendingProducts(entries, [], curatedItems(merged)).length, 1);
+  // リポジトリの確認済みデータが同じ名前なら優先
+  assert.equal(mergeProducts({ items: [{ name: 'お茶づけ海苔', per100: [1, 0, 0, 0, 0, 0, 0] }] }, [item]).items.length, 1);
+
+  // 次に確認する商品・再試行
+  const recs = { [verifyKey('お茶づけ海苔', '永谷園')]: { state: 'retry', nextAt: 2000 } };
+  assert.equal(nextToVerify(pend, recs, 1000).name, 'Foo');
+  assert.equal(nextToVerify(pend, recs, 3000).name, 'お茶づけ海苔');
+  assert.equal(nextToVerify(pend, { ...recs, [pend[1].key]: { state: 'review' } }, 1000), null);
+  assert.equal(retryDelay(3), null);
+
+  // 無料枠で検索が使えるモデルを先に試す
+  assert.deepEqual(groundingOrder(['models/gemini-3.5-flash', 'models/gemini-2.5-flash-lite', 'models/gemini-2.5-flash'], ['gemini-3.5-flash']).slice(0, 3), ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash']);
+});

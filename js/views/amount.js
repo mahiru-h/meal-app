@@ -50,7 +50,7 @@ export function render(root, { date, timing, group }) {
       h('div', { class: 'muted' }, item.kind === 'dish' ? `料理名: ${item.dishType}` : item.seller ? `販売者名: ${item.seller}` : ''),
       h('p', { class: 'small muted' }, `${item.base || ''} あたり: ${per}`),
       item.estimated ? h('p', { class: 'small muted' }, '栄養は料理名の既定値による概算です') : null,
-      item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養と量は AI による仮の値です。商品ページの URL をチャットで送ると、確認した正しい値に置き換わります。') : null,
+      item.source === 'ai' ? h('p', { class: 'small muted' }, '栄養と量は AI による仮の値です。アプリを開いている間に Web で確認し、正しい値に自動で置き換えます（設定画面の「商品データの確認」）。') : null,
       item.source === 'curated' ? h('p', { class: 'small muted' }, `確認済みのデータ${item.checked ? `（${item.checked} 確認）` : ''}`) : null,
       item.warning ? h('p', { class: 'small', style: { color: 'var(--warn)' } }, `注意: ${item.warning}`) : null),
     h('h2', { class: 'pad' }, '量を選ぶ'),
@@ -146,7 +146,7 @@ export async function renderOFF(root, { date, timing, group }) {
   const fallback = replaceEntry ? null : h('button', {
     class: 'btn ghost wide',
     onclick: () => pick({ key: productKey(nameInput.value.trim(), sellerInput.value.trim()), kind: 'product', name: nameInput.value.trim(), seller: sellerInput.value.trim(), nut: null, options: GRAM_OPTIONS, base: '100g', source: 'user' }),
-  }, '見つからないので仮の値で記録（商品ページの URL を送れば後で正しい値に置き換わります）');
+  }, '見つからないので仮の値で記録（後でアプリが Web で確認して置き換えます）');
 
   mount(root,
     header('商品を判定', { back }),

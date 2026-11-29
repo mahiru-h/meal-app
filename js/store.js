@@ -1,6 +1,7 @@
 // アプリ全体の状態（記録はメモリに全件保持。1 年分でも数千件なので軽い）
 import { db } from './db.js';
 import { buildCatalog, curatedItems, curateEntries, isProvisional } from './logic/model.js';
+import { mergeProducts } from './logic/verify.js';
 import { DEFAULT_TEMPLATE } from './logic/prefs.js';
 import { DEFAULT_EXCLUDED } from './logic/exclude.js';
 import { toKey } from './logic/dates.js';
@@ -26,6 +27,9 @@ export const state = {
   dishes: null,
   foods: null,
   recipes: [],
+  products: { items: [] },
+  remoteProducts: { items: [] },
+  localProducts: [],
   online: navigator.onLine,
 };
 
@@ -36,7 +40,7 @@ async function loadJson(path) {
 }
 
 export async function init() {
-  const [dishes, foods, recipes, products, entries, items, settings] = await Promise.all([
+  const [dishes, foods, recipes, products, entries, items, settings, localProducts] = await Promise.all([
     loadJson('data/dishes.json'),
     loadJson('data/foods.json'),
     loadJson('data/recipes.json'),
@@ -44,6 +48,7 @@ export async function init() {
     db.all('entries'),
     db.all('items'),
     db.kvGet('settings', null),
+    db.kvGet('localProducts', []),
   ]);
   state.dishes = dishes;
   state.foods = foods;
@@ -58,7 +63,9 @@ export async function init() {
     state.settings.excludeVersion = 2;
     await db.kvSet('settings', state.settings);
   }
-  state.products = products;
+  state.remoteProducts = products;
+  state.localProducts = localProducts || [];
+  state.products = mergeProducts(products, state.localProducts);
   rebuildCatalog();
   state.curatedApplied = await applyCurated();
 }
@@ -72,6 +79,15 @@ async function applyCurated() {
   const byId = new Map(updated.map((e) => [e.id, e]));
   state.entries = state.entries.map((e) => byId.get(e.id) || e);
   return updated.length;
+}
+
+/** アプリ内で確認した商品を追加し、仮の値の記録を置き換える。置き換えた記録の件数を返す */
+export async function addLocalProduct(item) {
+  state.localProducts = [...state.localProducts.filter((f) => !(f.name === item.name && (f.seller || '') === (item.seller || ''))), item];
+  await db.kvSet('localProducts', state.localProducts);
+  state.products = mergeProducts(state.remoteProducts, state.localProducts);
+  rebuildCatalog();
+  return applyCurated();
 }
 
 export function rebuildCatalog() {

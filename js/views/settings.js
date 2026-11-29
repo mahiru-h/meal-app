@@ -4,20 +4,36 @@ import { state, saveSettings, saveItems } from '../store.js';
 import { MODES, dailyTargets } from '../logic/nutrition.js';
 import { EXCLUDE_OPTIONS } from '../logic/exclude.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
-import { itemFromImport, isProvisional, findCurated, curatedItems } from '../logic/model.js';
+import { itemFromImport } from '../logic/model.js';
+import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow } from '../verify.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
 import { getKey, setKey, getModels, connect, estimateProducts, getStats } from '../ai.js';
 import { AI_TESTS, withinTolerance } from '../logic/ai.js';
 
+let unsubscribe = null;
+let redraw = null;
+
 export async function render(root) {
+  unsubscribe?.();
+  // 確認の状況が変わったら描き直す（続けて変わったときは 1 回にまとめる。入力中は描き直さない）
+  unsubscribe = onVerifyChange(() => {
+    if (!location.hash.startsWith('#/settings')) return unsubscribe?.();
+    clearTimeout(redraw);
+    redraw = setTimeout(() => {
+      if (!location.hash.startsWith('#/settings')) return;
+      if (root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+      render(root);
+    }, 150);
+  });
   const s = state.settings;
   const t = dailyTargets(s);
   const status = await mensaStatus();
   const aiKey = await getKey();
   const aiModel = (await getModels()).join(' → ');
   const aiStats = await getStats();
+  const vs = await verifyStatus();
 
   const num = (key, label, unit, step = 1) => {
     const el = h('input', {
@@ -83,7 +99,7 @@ export async function render(root) {
         h('button', { class: 'btn', onclick: () => fileInput.click() }, '普段よく食べるものを CSV から取り込む'),
         h('button', { class: 'btn ghost', onclick: () => shareFile('foods-template.csv', FOOD_TEMPLATE) }, '取り込み用テンプレート CSV'),
         fileInput, importLog)),
-    pendingSection(),
+    verifySection(vs, () => render(root)),
     aiSection(aiKey, aiModel, () => render(root), aiStats),
     h('section', { class: 'card' },
       h('h2', null, `アプリのバージョン ${APP_VERSION}`),
@@ -176,7 +192,7 @@ function aiSection(key, model, rerender, stats = []) {
       key ? h('button', { class: 'btn ghost', onclick: async () => { await connect(key).then(() => rerender()).catch((e) => toast(e.message)); } }, 'モデルを再確認') : null,
       key ? h('button', { class: 'btn ghost', onclick: async () => { await setKey(''); toast('キーを削除しました'); rerender(); } }, 'キーを削除') : null),
     stats.length ? h('p', { class: 'small muted' }, `入力中の AI 候補の実績（直近 ${stats.length} 回）: 5 秒以内に出た ${stats.filter((x) => x.ok).length} 回・中央値 ${(median(stats.filter((x) => x.ok).map((x) => x.ms)) / 1000).toFixed(1)} 秒`) : null,
-    h('p', { class: 'small muted' }, 'AI の値は仮の値です。正しい値は、商品ページの URL をチャットで送って登録します。送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
+    h('p', { class: 'small muted' }, 'AI の値は仮の値です。正しい値は、上の「商品データの確認」でアプリが Web で確認して登録します。送信するのは商品名と販売者名だけです。無料枠では送信内容が Google の製品改善に使われることがあります。'),
     log);
 }
 
@@ -186,39 +202,82 @@ function median(xs) {
   return a[Math.floor(a.length / 2)];
 }
 
-/* ---------- 正しい値の登録待ち（仮の値で記録した商品） ---------- */
+/* ---------- 正しい値の確認（アプリ内で自動） ---------- */
 
-function pendingSection() {
-  const curated = curatedItems(state.products);
-  const provisionalKeys = new Set(state.savedItems.filter(isProvisional).map((it) => it.key));
-  const map = new Map();
-  for (const e of state.entries) {
-    if (e.type !== 'product') continue;
-    const provisional = e.status === 'nutrition-missing' || e.itemSource === 'ai' || provisionalKeys.has(e.itemKey);
-    if (!provisional || findCurated(curated, e.product)) continue;
-    const k = `${e.product}|${e.seller || ''}`;
-    const cur = map.get(k) || { name: e.product, seller: e.seller || '', count: 0, last: '' };
-    cur.count++;
-    if (e.date > cur.last) cur.last = e.date;
-    map.set(k, cur);
-  }
-  const list = [...map.values()].sort((a, b) => b.count - a.count || b.last.localeCompare(a.last));
-  const text = list.map((x) => `- ${x.name}${x.seller ? `（${x.seller}）` : ''}：URL `).join('\n');
+const STATE_LABEL = { waiting: '確認待ち', retry: '混雑のため後で再試行', review: '要確認', notfound: '見つからない', rejected: '登録しない', done: '登録済み' };
+const fmtVals = (v) => `${Math.round(v.kcal)} kcal・P ${v.protein ?? '—'}・F ${v.fat ?? '—'}・C ${v.carbs ?? '—'}・塩分 ${v.salt ?? '—'} g（100 g あたり）`;
+const servingText = (v) => (v?.servingGrams && v?.servingUnit && v.servingUnit !== 'g' ? `1${v.servingUnit} = ${v.servingSource === 'label' ? '' : '約'}${v.servingGrams} g` : '');
+const link = (url, text) => (url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, text) : null);
+
+function verifySection(vs, rerender) {
+  const rows = vs.pending.map((p) => ({ p, r: vs.records[p.key] || { state: 'waiting' } }));
+  const running = vs.current;
+  const counts = {};
+  for (const { r } of rows) counts[r.state] = (counts[r.state] || 0) + 1;
+
+  const urlBox = (p) => {
+    const input = h('input', { type: 'url', placeholder: '商品ページの URL を貼り付け', enterkeyhint: 'go' });
+    const go = async () => {
+      const u = input.value.trim();
+      if (!/^https?:\/\//.test(u)) return toast('http から始まる URL を貼り付けてください');
+      await retryWithUrl(p.key, u);
+      toast('この URL で確認します');
+    };
+    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+    return h('div', { class: 'row gap', style: { marginTop: '6px' } }, input, h('button', { class: 'btn small', onclick: go }, '確認'));
+  };
+
+  const card = ({ p, r }) => {
+    const isRunning = running && running.key === p.key;
+    const st = isRunning ? '確認中…' : STATE_LABEL[r.state] || '確認待ち';
+    const web = r.result?.web;
+    const off = r.result?.off;
+    const head = h('span', { class: 'entry-main' },
+      h('span', { class: 'entry-name' }, p.name),
+      h('span', { class: 'entry-sub' }, [p.seller, `${p.count} 回記録`, st].filter(Boolean).join('・')));
+    if (r.state === 'review' && !isRunning) {
+      return h('div', { class: 'entry warn', style: { flexDirection: 'column', alignItems: 'stretch' } },
+        head,
+        h('p', { class: 'small' }, (r.reasons || []).join('。')),
+        web ? h('div', { class: 'small' }, h('strong', null, 'Web: '), `${web.name || ''} ${fmtVals(web)}`, servingText(web) ? `／${servingText(web)}` : '', ' ', link(web.url, web.site || '出典')) : null,
+        off ? h('div', { class: 'small' }, h('strong', null, 'Open Food Facts: '), `${off.name || ''} ${fmtVals(off)} `, link(off.url, '出典')) : null,
+        h('div', { class: 'row gap', style: { marginTop: '6px' } },
+          web ? h('button', { class: 'btn small', onclick: async () => { const n = await acceptManual(p.key, 'web'); toast(`登録しました（${n} 件の記録を置き換え）`); } }, 'Web の値で登録') : null,
+          off ? h('button', { class: 'btn small', onclick: async () => { const n = await acceptManual(p.key, 'off'); toast(`登録しました（${n} 件の記録を置き換え）`); } }, 'Open Food Facts の値で登録') : null,
+          h('button', { class: 'btn small ghost', onclick: () => reject(p.key) }, '登録しない')),
+        urlBox(p));
+    }
+    if ((r.state === 'notfound' || r.state === 'rejected') && !isRunning) {
+      return h('div', { class: 'entry', style: { flexDirection: 'column', alignItems: 'stretch' } },
+        head,
+        h('p', { class: 'small muted' }, r.state === 'notfound' ? `${(r.reasons || []).join('。')}${r.error ? `（${r.error}）` : ''}。商品ページの URL を貼ると、そのページを読んで確認します。` : '仮の値のまま使います。URL を貼ると確認し直します。'),
+        urlBox(p),
+        r.state === 'notfound' ? h('button', { class: 'btn small ghost', style: { marginTop: '4px' }, onclick: () => retryNow(p.key) }, 'もう一度検索') : null);
+    }
+    return h('div', { class: 'entry' }, head, r.state === 'retry' && r.error ? h('span', { class: 'entry-sub' }, r.error) : null);
+  };
+
+  const summary = !vs.hasKey
+    ? 'AI 検索の API キーを登録すると、自動で確認を始めます。'
+    : running
+      ? `「${running.name}」を確認しています…`
+      : rows.some(({ r }) => ['waiting', 'retry'].includes(r.state))
+        ? (vs.usedToday >= vs.limit ? `今日の確認回数の上限（${vs.limit} 回）に達しました。明日続きから確認します。` : 'まもなく次の商品を確認します。')
+        : rows.length ? '自動で確認できる商品はすべて確認しました。' : '';
+
+  const done = [...vs.done].reverse().slice(0, 10);
   return h('section', { class: 'card' },
-    h('h2', null, `正しい値の登録待ち（${list.length} 件）`),
-    list.length
-      ? [
-        h('p', { class: 'small muted' }, 'AI の仮の値や、栄養なしで記録した商品です。この一覧をコピーし、各商品のページの URL を書き添えてチャットで送ってください。確認した栄養値と 1 回分の量をアプリに登録し、過去の記録も自動で置き換わります。'),
-        h('div', { class: 'entries' }, list.map((x) => h('div', { class: 'entry' }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, x.name), h('span', { class: 'entry-sub' }, [x.seller, `${x.count} 回記録`, `最終 ${x.last}`].filter(Boolean).join('・')))))),
-        h('button', {
-          class: 'btn wide',
-          style: { marginTop: '8px' },
-          onclick: async () => {
-            try { await navigator.clipboard.writeText(text); toast('コピーしました'); } catch { toast('コピーできませんでした'); }
-          },
-        }, '一覧をコピー'),
-      ]
-      : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'));
+    h('h2', null, `商品データの確認（登録待ち ${rows.length} 件）`),
+    h('p', { class: 'small muted' }, '仮の値（AI 推定・栄養なし）で記録した商品を、アプリを開いている間に 1 件ずつ Web で確認し、正しい値に置き換えます。Web の表示と Open Food Facts の値が一致したもの、または貼り付けた商品ページを読み取れたものは自動で登録し、それ以外は「要確認」として下に表示します。'),
+    h('p', { class: 'small muted' }, 'iPhone では、このアプリが画面に表示されている間だけ進みます（別のアプリに切り替える・画面を消すと止まり、戻ると続きから再開します）。どの画面を開いていても進みます。'),
+    summary ? h('p', { class: 'small' }, h('strong', null, summary)) : null,
+    vs.hasKey ? h('p', { class: 'small muted' }, `今日の確認回数 ${vs.usedToday} / ${vs.limit}${counts.review ? `・要確認 ${counts.review} 件` : ''}`) : null,
+    rows.length ? h('div', { class: 'entries' }, rows.map(card)) : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'),
+    done.length ? h('details', { style: { marginTop: '8px' } },
+      h('summary', { class: 'small' }, `アプリ内で確認して登録した商品（${vs.done.length} 件）`),
+      h('div', { class: 'entries' }, done.map((f) => h('div', { class: 'entry' }, h('span', { class: 'entry-main' },
+        h('span', { class: 'entry-name' }, f.name),
+        h('span', { class: 'entry-sub' }, [f.seller, `${f.per100[0]} kcal / 100 g`, f.checked, f.verifiedBy === 'auto-web' ? '自動' : '手動'].filter(Boolean).join('・'), ' ', link(f.url, f.source || '出典'))))))) : null);
 }
 
 /* ---------- おすすめから常に除外する食材 ---------- */

@@ -2,6 +2,7 @@
 import { h, toast } from './ui.js';
 import { init, state } from './store.js';
 import { sync } from './sync.js';
+import { startVerifier, onVerifyChange } from './verify.js';
 import * as calendar from './views/calendar.js';
 import * as day from './views/day.js';
 import * as group from './views/group.js';
@@ -88,6 +89,12 @@ async function start() {
   await route();
   if (state.curatedApplied) toast(`確認済みの商品データで ${state.curatedApplied} 件の記録を正しい値に置き換えました`);
   backgroundSync();
+  startVerifier();
+  onVerifyChange((m) => {
+    if (!m?.applied) return;
+    toast(`「${m.applied.name}」を確認済みの値で登録しました${m.replaced ? `（${m.replaced} 件の記録を置き換え）` : ''}`);
+    if (/^#\/(day\/|$)|^$/.test(location.hash)) route();
+  });
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) {
     const hadController = !!navigator.serviceWorker.controller;

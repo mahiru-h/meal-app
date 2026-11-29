@@ -15,8 +15,10 @@ export async function getModels() {
 export const getModel = async () => (await getModels())[0] || '';
 
 export class AIError extends Error {
-  constructor(message, { retry = false, auth = false, config = false } = {}) {
+  constructor(message, { retry = false, auth = false, config = false, paused = false, tool = false } = {}) {
     super(message);
+    this.paused = paused; // アプリが裏に回ったため中断した
+    this.tool = tool; // このモデルでは検索・URL 読み取りが使えない
     this.retry = retry; // 混雑・時間切れなど、待てば成功しうるもの
     this.auth = auth;
     this.config = config; // モデルが設定（思考の制御）に対応していない
@@ -25,9 +27,11 @@ export class AIError extends Error {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function call(path, key, body, ms = 30000) {
+async function call(path, key, body, ms = 30000, outer = null) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
+  const onOuter = () => ctrl.abort();
+  outer?.addEventListener('abort', onOuter);
   try {
     const res = await fetch(`${BASE}/${path}`, {
       method: body ? 'POST' : 'GET',
@@ -41,16 +45,21 @@ async function call(path, key, body, ms = 30000) {
       if (res.status === 429) throw new AIError(`無料枠の上限、または混雑（${msg}）`, { retry: true });
       if (res.status >= 500) throw new AIError(`AI が混雑しています（${msg}）`, { retry: true });
       if (res.status === 400 && /thinking/i.test(msg)) throw new AIError(msg, { config: true });
+      if ([400, 403, 429].includes(res.status) && /search|ground|url.?context|tool/i.test(msg)) throw new AIError(msg, { tool: true });
       if ([400, 401, 403].includes(res.status)) throw new AIError(`API キーを確認してください（${msg}）`, { auth: true });
       throw new AIError(msg);
     }
     return j;
   } catch (e) {
     if (e instanceof AIError) throw e;
-    if (e.name === 'AbortError') throw new AIError('応答がありませんでした（時間切れ）', { retry: true });
+    if (e.name === 'AbortError') {
+      if (outer?.aborted) throw new AIError('中断しました', { retry: true, paused: true });
+      throw new AIError('応答がありませんでした（時間切れ）', { retry: true });
+    }
     throw new AIError(`通信できませんでした（${e.message}）`, { retry: true });
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuter);
   }
 }
 
@@ -132,4 +141,58 @@ export async function estimateProducts(name, seller, { onStatus, fast = false, b
     throw new AIError(`${Math.round(budgetMs / 1000)} 秒以内に候補を出せませんでした`, { retry: true });
   }
   throw last;
+}
+
+/* ---------- 正しい値の確認（Google 検索・URL 読み取りつき） ---------- */
+
+/**
+ * 検索・URL 読み取りに使うモデルの順番。
+ * 無料枠で Google 検索が使えるのは Gemini 2.5 Flash / Flash-Lite（1 日 500 回まで、両者で共有）なので先に試す。
+ */
+export function groundingOrder(allNames, saved = []) {
+  const names = allNames.map((n) => n.replace(/^models\//, ''));
+  const pick = (re) => names.filter((n) => re.test(n));
+  return [...new Set([...pick(/^gemini-2\.5-flash$/), ...pick(/^gemini-2\.5-flash-lite$/), ...saved, ...pick(/^gemini-2\.5-flash/)])];
+}
+
+/**
+ * プロンプトを、Google 検索と URL 読み取りを有効にして送る。
+ * @returns {{ model, ms, text, web: {uri,title}[], urls: {url, ok}[] }}
+ */
+export async function groundedLookup(prompt, { signal } = {}) {
+  const key = await getKey();
+  if (!key) throw new AIError('設定画面で API キーを登録してください', { auth: true });
+  let order = await db.kvGet('groundModels', null);
+  if (!order || !order.length) {
+    const j = await call('models?pageSize=200', key, null, 20000, signal);
+    const all = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name);
+    order = groundingOrder(all, await getModels());
+    await db.kvSet('groundModels', order);
+  }
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    tools: [{ google_search: {} }, { url_context: {} }],
+    generationConfig: { temperature: 0 },
+  };
+  const t0 = performance.now();
+  let last;
+  for (const model of order) {
+    try {
+      const j = await call(`models/${model}:generateContent`, key, body, 60000, signal);
+      const cand = j?.candidates?.[0] || {};
+      const text = (cand.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+      const web = (cand.groundingMetadata?.groundingChunks || []).map((c) => c.web).filter(Boolean).map((w) => ({ uri: w.uri || '', title: w.title || '' }));
+      const urls = (cand.urlContextMetadata?.urlMetadata || cand.url_context_metadata?.url_metadata || []).map((u) => ({
+        url: u.retrievedUrl || u.retrieved_url || '',
+        ok: /SUCCESS/i.test(u.urlRetrievalStatus || u.url_retrieval_status || ''),
+      }));
+      if (order[0] !== model) await db.kvSet('groundModels', [model, ...order.filter((m) => m !== model)]);
+      return { model, ms: performance.now() - t0, text, web, urls };
+    } catch (e) {
+      last = e;
+      if (!(e instanceof AIError) || e.auth || e.paused) throw e;
+      // 検索が使えないモデル・混雑は次のモデルへ
+    }
+  }
+  throw last || new AIError('検索に使えるモデルがありません');
 }
