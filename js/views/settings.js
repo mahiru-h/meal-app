@@ -6,6 +6,7 @@ import { EXCLUDE_OPTIONS } from '../logic/exclude.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
 import { itemFromImport } from '../logic/model.js';
 import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow } from '../verify.js';
+import { shortError } from '../logic/verify.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
@@ -236,7 +237,7 @@ function verifySection(vs, rerender) {
       h('span', { class: 'entry-name' }, p.name),
       h('span', { class: 'entry-sub' }, [p.seller, `${p.count} 回記録`, st].filter(Boolean).join('・')));
     if (r.state === 'review' && !isRunning) {
-      return h('div', { class: 'entry warn', style: { flexDirection: 'column', alignItems: 'stretch' } },
+      return h('div', { class: 'entry warn verify-item' },
         head,
         h('p', { class: 'small' }, (r.reasons || []).join('。')),
         web ? h('div', { class: 'small' }, h('strong', null, 'Web: '), `${web.name || ''} ${fmtVals(web)}`, servingText(web) ? `／${servingText(web)}` : '', ' ', link(web.url, web.site || '出典')) : null,
@@ -248,13 +249,13 @@ function verifySection(vs, rerender) {
         urlBox(p));
     }
     if ((r.state === 'notfound' || r.state === 'rejected') && !isRunning) {
-      return h('div', { class: 'entry', style: { flexDirection: 'column', alignItems: 'stretch' } },
+      return h('div', { class: 'entry verify-item' },
         head,
-        h('p', { class: 'small muted' }, r.state === 'notfound' ? `${(r.reasons || []).join('。')}${r.error ? `（${r.error}）` : ''}。商品ページの URL を貼ると、そのページを読んで確認します。` : '仮の値のまま使います。URL を貼ると確認し直します。'),
+        h('p', { class: 'small muted' }, r.state === 'notfound' ? `${(r.reasons || []).join('。')}${r.error ? `（${shortError(r.error)}）` : ''}。商品ページの URL を貼ると、そのページを読んで確認します。` : '仮の値のまま使います。URL を貼ると確認し直します。'),
         urlBox(p),
         r.state === 'notfound' ? h('button', { class: 'btn small ghost', style: { marginTop: '4px' }, onclick: () => retryNow(p.key) }, 'もう一度検索') : null);
     }
-    return h('div', { class: 'entry' }, head, r.state === 'retry' && r.error ? h('span', { class: 'entry-sub' }, r.error) : null);
+    return h('div', { class: 'entry verify-item' }, head, r.state === 'retry' && r.error ? h('span', { class: 'entry-sub' }, shortError(r.error)) : null);
   };
 
   const summary = !vs.hasKey
@@ -272,10 +273,10 @@ function verifySection(vs, rerender) {
     h('p', { class: 'small muted' }, 'iPhone では、このアプリが画面に表示されている間だけ進みます（別のアプリに切り替える・画面を消すと止まり、戻ると続きから再開します）。どの画面を開いていても進みます。'),
     summary ? h('p', { class: 'small' }, h('strong', null, summary)) : null,
     vs.hasKey ? h('p', { class: 'small muted' }, `今日の確認回数 ${vs.usedToday} / ${vs.limit}${counts.review ? `・要確認 ${counts.review} 件` : ''}`) : null,
-    rows.length ? h('div', { class: 'entries' }, rows.map(card)) : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'),
+    rows.length ? h('div', { class: 'entries verify-list' }, rows.map(card)) : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'),
     done.length ? h('details', { style: { marginTop: '8px' } },
       h('summary', { class: 'small' }, `アプリ内で確認して登録した商品（${vs.done.length} 件）`),
-      h('div', { class: 'entries' }, done.map((f) => h('div', { class: 'entry' }, h('span', { class: 'entry-main' },
+      h('div', { class: 'entries verify-list' }, done.map((f) => h('div', { class: 'entry verify-item' }, h('span', { class: 'entry-main' },
         h('span', { class: 'entry-name' }, f.name),
         h('span', { class: 'entry-sub' }, [f.seller, `${f.per100[0]} kcal / 100 g`, f.checked, f.verifiedBy === 'auto-web' ? '自動' : '手動'].filter(Boolean).join('・'), ' ', link(f.url, f.source || '出典'))))))) : null);
 }

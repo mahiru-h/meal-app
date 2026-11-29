@@ -512,3 +512,13 @@ test('ねぎの判定は玉ねぎを含めない（後読みを使わない）',
   assert.equal(exclusionHit({ name: '玉ねぎとねぎの味噌汁' }, { ids: ['negi'] }), 'ねぎ');
   assert.equal(exclusionHit({ name: '玉ねぎ炒め' }, { ids: ['onion'] }), '玉ねぎ');
 });
+
+import { shortError } from '../js/logic/verify.js';
+test('確認のエラー表示は短くし、検索には画像・音声用のモデルを使わない', () => {
+  const long = '無料枠の上限、または混雑（You exceeded your current quota ... * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 0, model: gemini-2.5-flash-preview-image, description ... Please retry in 15h45m7.2s.）';
+  assert.equal(shortError(long), 'このモデルは無料枠では使えません（gemini-2.5-flash-preview-image）');
+  assert.equal(shortError('無料枠の上限、または混雑（Resource exhausted. model: gemini-2.5-flash）'), '無料枠の上限に達しました（gemini-2.5-flash）');
+  assert.ok(shortError('x'.repeat(200)).length <= 61);
+  const order = groundingOrder(['models/gemini-2.5-flash-preview-image', 'models/gemini-2.5-flash-preview-tts', 'models/gemini-3.5-flash', 'models/gemini-2.5-flash-lite'], ['gemini-3.5-flash']);
+  assert.deepEqual(order, ['gemini-2.5-flash-lite', 'gemini-3.5-flash']);
+});

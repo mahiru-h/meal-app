@@ -7,7 +7,7 @@ import { searchProducts } from './off.js';
 import { curatedItems } from './logic/model.js';
 import { toKey } from './logic/dates.js';
 import {
-  pendingProducts, buildVerifyPrompt, parseVerify, offValues, judge, productFrom, nextToVerify, retryDelay, DAILY_LIMIT,
+  pendingProducts, buildVerifyPrompt, parseVerify, offValues, judge, productFrom, nextToVerify, retryDelay, DAILY_LIMIT, shortError,
 } from './logic/verify.js';
 
 const listeners = new Set();
@@ -82,14 +82,18 @@ async function verifyOne(p) {
     let found = { web: [], urls: [] };
     let aiError = '';
     try {
-      const r = await groundedLookup(buildVerifyPrompt(p.name, p.seller, rec.url), { signal: ctrl.signal });
+      // このキーで Web 検索が使えないと分かった日は、検索を試さない（URL を貼ったものは URL の読み取りだけで確認する）
+      const today = toKey(new Date());
+      if (!rec.url && (await db.kvGet('noSearchDate', '')) === today) throw new AIError('このキーの無料枠では Web 検索が使えません', { tool: true, noSearch: true });
+      const r = await groundedLookup(buildVerifyPrompt(p.name, p.seller, rec.url), { signal: ctrl.signal, urlOnly: !!rec.url });
       found = r;
       ai = parseVerify(r.text);
       if (!ai) aiError = 'AI の応答を読み取れませんでした';
     } catch (e) {
       if (e?.paused || e?.auth) throw e;
+      if (e?.noSearch) await db.kvSet('noSearchDate', toKey(new Date()));
       if (!off) throw e;
-      aiError = e.message;
+      aiError = shortError(e.message);
     }
     const urlRead = !!rec.url && found.urls.some((u) => u.ok);
     const j = judge({ ai, off, userUrl: rec.url || '', urlRead, name: p.name });
@@ -110,12 +114,15 @@ async function verifyOne(p) {
     } else if (e instanceof AIError && e.auth) {
       await save(p.key, { state: 'waiting', error: e.message });
       throw e;
+    } else if (e instanceof AIError && e.tool) {
+      // 検索・URL 読み取りが使えない: 再試行しても同じなので、URL の貼り付けを案内する
+      await save(p.key, { name: p.name, seller: p.seller, state: 'notfound', error: shortError(e.message), reasons: [e.noSearch ? 'Web 検索が使えないため確認できませんでした' : '確認できませんでした'] });
     } else {
       const tries = (rec.tries || 0) + 1;
       const delay = retryDelay(tries);
       await save(p.key, delay == null
-        ? { state: 'notfound', tries, error: e.message, reasons: ['何度か試しましたが確認できませんでした'] }
-        : { state: 'retry', tries, nextAt: Date.now() + delay, error: e.message });
+        ? { state: 'notfound', tries, error: shortError(e.message), reasons: ['何度か試しましたが確認できませんでした'] }
+        : { state: 'retry', tries, nextAt: Date.now() + delay, error: shortError(e.message) });
     }
   } finally {
     current = null;

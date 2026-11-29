@@ -168,3 +168,13 @@ export function nextToVerify(pending, records, now = Date.now()) {
 export const retryDelay = (tries) => (tries >= 3 ? null : [2, 15, 60][tries] * 60 * 1000);
 
 export const DAILY_LIMIT = 30;
+
+/** 長いエラー文（API の応答そのまま）を、画面に出す短い説明にする */
+export function shortError(msg) {
+  const s = String(msg || '');
+  const model = (s.match(/model: ([\w.-]+)/) || [])[1];
+  if (/limit: 0\b|無料枠では使えません/.test(s)) return `このモデルは無料枠では使えません${model ? `（${model}）` : ''}`;
+  if (/quota|exceeded|無料枠の上限/i.test(s)) return `無料枠の上限に達しました${model ? `（${model}）` : ''}`;
+  const head = s.replace(/（.*$/s, '');
+  return head.length > 60 ? `${head.slice(0, 60)}…` : head;
+}

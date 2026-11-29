@@ -42,6 +42,7 @@ async function call(path, key, body, ms = 30000, outer = null) {
     const j = await res.json().catch(() => null);
     if (!res.ok) {
       const msg = j?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 429 && /limit: 0\b/.test(msg)) throw new AIError(`このモデルは無料枠では使えません（${msg}）`, { tool: true });
       if (res.status === 429) throw new AIError(`無料枠の上限、または混雑（${msg}）`, { retry: true });
       if (res.status >= 500) throw new AIError(`AI が混雑しています（${msg}）`, { retry: true });
       if (res.status === 400 && /thinking/i.test(msg)) throw new AIError(msg, { config: true });
@@ -150,7 +151,7 @@ export async function estimateProducts(name, seller, { onStatus, fast = false, b
  * 無料枠で Google 検索が使えるのは Gemini 2.5 Flash / Flash-Lite（1 日 500 回まで、両者で共有）なので先に試す。
  */
 export function groundingOrder(allNames, saved = []) {
-  const names = allNames.map((n) => n.replace(/^models\//, ''));
+  const names = allNames.map((n) => n.replace(/^models\//, '')).filter((n) => !/image|tts|audio|live|embed|vision|exp/i.test(n));
   const pick = (re) => names.filter((n) => re.test(n));
   return [...new Set([...pick(/^gemini-2\.5-flash$/), ...pick(/^gemini-2\.5-flash-lite$/), ...saved, ...pick(/^gemini-2\.5-flash/)])];
 }
@@ -159,23 +160,24 @@ export function groundingOrder(allNames, saved = []) {
  * プロンプトを、Google 検索と URL 読み取りを有効にして送る。
  * @returns {{ model, ms, text, web: {uri,title}[], urls: {url, ok}[] }}
  */
-export async function groundedLookup(prompt, { signal } = {}) {
+export async function groundedLookup(prompt, { signal, urlOnly = false } = {}) {
   const key = await getKey();
   if (!key) throw new AIError('設定画面で API キーを登録してください', { auth: true });
-  let order = await db.kvGet('groundModels', null);
+  let order = urlOnly ? await getModels() : await db.kvGet('groundModels2', null);
   if (!order || !order.length) {
     const j = await call('models?pageSize=200', key, null, 20000, signal);
     const all = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name);
     order = groundingOrder(all, await getModels());
-    await db.kvSet('groundModels', order);
+    await db.kvSet('groundModels2', order);
   }
   const body = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    tools: [{ google_search: {} }, { url_context: {} }],
+    tools: urlOnly ? [{ url_context: {} }] : [{ google_search: {} }, { url_context: {} }],
     generationConfig: { temperature: 0 },
   };
   const t0 = performance.now();
   let last;
+  let toolFails = 0;
   for (const model of order) {
     try {
       const j = await call(`models/${model}:generateContent`, key, body, 60000, signal);
@@ -186,13 +188,17 @@ export async function groundedLookup(prompt, { signal } = {}) {
         url: u.retrievedUrl || u.retrieved_url || '',
         ok: /SUCCESS/i.test(u.urlRetrievalStatus || u.url_retrieval_status || ''),
       }));
-      if (order[0] !== model) await db.kvSet('groundModels', [model, ...order.filter((m) => m !== model)]);
+      if (!urlOnly && order[0] !== model) await db.kvSet('groundModels2', [model, ...order.filter((m) => m !== model)]);
       return { model, ms: performance.now() - t0, text, web, urls };
     } catch (e) {
       last = e;
       if (!(e instanceof AIError) || e.auth || e.paused) throw e;
+      if (e.tool) toolFails++;
       // 検索が使えないモデル・混雑は次のモデルへ
     }
+  }
+  if (toolFails === order.length) {
+    throw new AIError(urlOnly ? 'このキーでは URL の読み取りが使えません' : 'このキーの無料枠では Web 検索が使えません', { tool: true, noSearch: !urlOnly });
   }
   throw last || new AIError('検索に使えるモデルがありません');
 }

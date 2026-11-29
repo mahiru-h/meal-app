@@ -234,3 +234,10 @@ div.stack:has(> .btn.huge) { padding: 14px; }
 }
 body.offline #offline-badge { display: block; }
 pre { white-space: pre-wrap; }
+
+/* 商品データの確認: 一覧は画面の半分までの高さにし、中をスクロールする。各項目は縦に並べ、長い文は折り返す */
+.verify-list { max-height: 50vh; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding-right: 2px; }
+.verify-item { flex-direction: column; align-items: stretch; gap: 4px; flex-shrink: 0; }
+.verify-item .entry-main { flex: none; width: 100%; }
+.verify-item p, .verify-item div, .verify-item .entry-sub { margin: 0; overflow-wrap: anywhere; word-break: break-word; }
+.verify-item input { min-width: 0; flex: 1; }
