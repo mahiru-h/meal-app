@@ -90,6 +90,14 @@ export async function addLocalProduct(item) {
   return applyCurated();
 }
 
+/** アプリ内で確認した商品を外す（確認し直すとき） */
+export async function removeLocalProduct(name, seller) {
+  state.localProducts = state.localProducts.filter((f) => !(f.name === name && (f.seller || '') === (seller || '')));
+  await db.kvSet('localProducts', state.localProducts);
+  state.products = mergeProducts(state.remoteProducts, state.localProducts);
+  rebuildCatalog();
+}
+
 export function rebuildCatalog() {
   state.catalog = buildCatalog(state.dishes, state.foods, state.savedItems, state.products);
 }

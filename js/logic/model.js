@@ -114,7 +114,9 @@ export function remapOption(label, factor, options) {
     const hit = options.find((o) => countUnit(o.label) === cu);
     if (hit) return hit;
   }
-  return { label, f: factor || 1 };
+  // 同じ単位がない（例: 「1玉」→ 1 食単位の商品）ときは、同じ重さを g で表す
+  const f = factor || 1;
+  return { label: cu && !/^\d+(?:\.\d+)?g$/.test(cu) ? `${Math.round(f * 1000) / 10}g` : label, f };
 }
 
 /**
@@ -126,7 +128,7 @@ export function curateEntries(entries, curated, provisionalKeys = new Set()) {
   const out = [];
   for (const e of entries) {
     if (e.type !== 'product' || e.itemSource === 'curated') continue;
-    const provisional = e.status === 'nutrition-missing' || e.itemSource === 'ai' || provisionalKeys.has(e.itemKey);
+    const provisional = e.status === 'nutrition-missing' || e.itemSource === 'ai' || e.itemSource === 'reverify' || provisionalKeys.has(e.itemKey);
     if (!provisional) continue;
     const c = findCurated(curated, e.product);
     if (!c) continue;

@@ -1,2 +1,2 @@
 // sw.js の VERSION と合わせて更新する
-export const APP_VERSION = '1.4.4';
+export const APP_VERSION = '1.4.5';

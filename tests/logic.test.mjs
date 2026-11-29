@@ -529,3 +529,33 @@ test('次の再試行の時刻', () => {
   assert.equal(nextRetryAt(pend, { a: { state: 'retry', nextAt: 5000 }, b: { state: 'retry', nextAt: 3000 }, c: { state: 'review' } }), 3000);
   assert.equal(nextRetryAt(pend, { c: { state: 'review' } }), null);
 });
+
+import { normalizeVerify, servingProblems, needsReverify } from '../js/logic/verify.js';
+test('1 食あたりの表示は 100 g あたりに換算し、1 回分はその 1 食にする（葛うどん）', () => {
+  // ページの表示: 1食（80g）当たり 278 kcal、P 6.2、F 0.6、C 61.8、食塩 0.8 g、内容量 240 g（3人分）、乾麺
+  const raw = { found: true, name: '葛うどん', state: 'dry', basis: 'serving', basisGrams: 80, kcal: 278, protein: 6.2, fat: 0.6, carbs: 61.8, fiber: 0, salt: 0.8, servingUnit: '食', servingGrams: 80, servingSource: 'label', servingState: 'dry', packageGrams: 240 };
+  const v = normalizeVerify(raw);
+  assert.equal(Math.round(v.kcal * 10) / 10, 347.5);
+  assert.equal(v.salt, 1);
+  assert.deepEqual(servingProblems(v), []);
+  assert.equal(judge({ ai: v, off: null, userUrl: 'https://kudzu.jp/x', urlRead: true }).verdict, 'auto');
+  const item = productFrom({ name: '葛うどん', seller: '天極堂' }, v, v, { checked: '2026-11-29', verifiedBy: 'auto-web' });
+  assert.deepEqual(item.options.map((o) => o.label), ['1食（80g）', '2食（160g）', '3食（240g）']);
+  assert.equal(Math.round(item.options[0].f * item.per100[0]), 278);
+  // AI が 1 回分をゆで上がりの推定（1 玉 200 g）にしても、表示の 1 食に直す
+  const v2 = normalizeVerify({ ...raw, servingUnit: '玉', servingGrams: 200, servingSource: 'estimate', servingState: 'cooked' });
+  assert.equal(v2.servingGrams, 80);
+  assert.equal(v2.servingUnit, '玉');
+  // 100 g あたりの表示で、1 回分が推定・状態が違う → 自動登録しない
+  const v3 = normalizeVerify({ ...raw, basis: '100g', kcal: 348, protein: 8, fat: 1, carbs: 77, salt: 1, servingUnit: '玉', servingGrams: 200, servingSource: 'estimate', servingState: 'cooked' });
+  assert.equal(judge({ ai: v3, off: null, userUrl: 'https://kudzu.jp/x', urlRead: true }).verdict, 'review');
+  assert.ok(servingProblems(v3).some((x) => /調理前/.test(x)));
+  // 以前の判定で「約」のまま登録したものは確認し直す
+  assert.ok(needsReverify({ options: [{ label: '1玉（約200g）', f: 2 }] }));
+  assert.ok(!needsReverify(item));
+  // 確認し直し中の記録は、新しい登録で置き換わる（同じ単位がなければ同じ重さを g で）
+  const e = { id: 'k', type: 'product', product: '葛うどん', seller: '天極堂', itemSource: 'reverify', amountLabel: '1玉（約200g）', factor: 2, date: '2026-11-29', timing: 'dinner', group: 'home' };
+  const up = curateEntries([e], curatedItems({ items: [item] }));
+  assert.equal(up[0].amountLabel, '200g');
+  assert.equal(pendingProducts([e], [], []).length, 1);
+});

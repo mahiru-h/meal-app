@@ -5,8 +5,8 @@ import { MODES, dailyTargets } from '../logic/nutrition.js';
 import { EXCLUDE_OPTIONS } from '../logic/exclude.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
 import { itemFromImport } from '../logic/model.js';
-import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow, retryAllNow } from '../verify.js';
-import { shortError } from '../logic/verify.js';
+import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow, retryAllNow, reverify } from '../verify.js';
+import { shortError, stateLabel } from '../logic/verify.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
 import { APP_VERSION } from '../version.js';
@@ -208,7 +208,10 @@ function median(xs) {
 
 const STATE_LABEL = { waiting: '確認待ち', retry: '混雑のため後で再試行', review: '要確認', notfound: '見つからない', rejected: '登録しない', done: '登録済み' };
 const fmtVals = (v) => `${Math.round(v.kcal)} kcal・P ${v.protein ?? '—'}・F ${v.fat ?? '—'}・C ${v.carbs ?? '—'}・塩分 ${v.salt ?? '—'} g（100 g あたり）`;
-const servingText = (v) => (v?.servingGrams && v?.servingUnit && v.servingUnit !== 'g' ? `1${v.servingUnit} = ${v.servingSource === 'label' ? '' : '約'}${v.servingGrams} g` : '');
+const servingText = (v) => [
+  v?.printed ? `表示は 1${v.printed.unit}（${v.printed.grams}g）あたり ${v.printed.kcal} kcal` : '',
+  v?.servingGrams && v?.servingUnit && v.servingUnit !== 'g' ? `1${v.servingUnit} = ${v.servingSource === 'label' ? '' : '約'}${v.servingGrams} g${v.servingState ? `（${stateLabel(v.servingState)}）` : ''}` : '',
+].filter(Boolean).join('／');
 const clock = (t) => { const d = new Date(t || Date.now()); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const untilText = (t) => { const m = Math.ceil(((t || 0) - Date.now()) / 60000); return m <= 0 ? 'まもなく' : m < 60 ? `あと ${m} 分` : `あと ${Math.floor(m / 60)} 時間 ${m % 60} 分`; };
 /** 「あと N 分」は 30 秒ごとに書き換える（設定画面を開いている間だけ） */
@@ -253,7 +256,7 @@ function verifySection(vs, rerender) {
       return h('div', { class: 'entry warn verify-item' },
         head,
         h('p', { class: 'small' }, (r.reasons || []).join('。')),
-        web ? h('div', { class: 'small' }, h('strong', null, 'Web: '), `${web.name || ''} ${fmtVals(web)}`, servingText(web) ? `／${servingText(web)}` : '', ' ', link(web.url, web.site || '出典')) : null,
+        web ? h('div', { class: 'small' }, h('strong', null, 'Web: '), `${web.name || ''}${web.state ? `（${stateLabel(web.state)}）` : ''} ${fmtVals(web)}`, servingText(web) ? `／${servingText(web)}` : '', ' ', link(web.url, web.site || '出典')) : null,
         off ? h('div', { class: 'small' }, h('strong', null, 'Open Food Facts: '), `${off.name || ''} ${fmtVals(off)} `, link(off.url, '出典')) : null,
         h('div', { class: 'row gap', style: { marginTop: '6px' } },
           web ? h('button', { class: 'btn small', onclick: async () => { const n = await acceptManual(p.key, 'web'); toast(`登録しました（${n} 件の記録を置き換え）`); } }, 'Web の値で登録') : null,
@@ -304,7 +307,8 @@ function verifySection(vs, rerender) {
       h('summary', { class: 'small' }, `アプリ内で確認して登録した商品（${vs.done.length} 件）`),
       h('div', { class: 'entries verify-list' }, done.map((f) => h('div', { class: 'entry verify-item' }, h('span', { class: 'entry-main' },
         h('span', { class: 'entry-name' }, f.name),
-        h('span', { class: 'entry-sub' }, [f.seller, `${f.per100[0]} kcal / 100 g`, f.checked, f.verifiedBy === 'auto-web' ? '自動' : '手動'].filter(Boolean).join('・'), ' ', link(f.url, f.source || '出典'))))))) : null);
+        h('span', { class: 'entry-sub' }, [f.seller, `${f.per100[0]} kcal / 100 g${f.state ? `（${stateLabel(f.state)}）` : ''}`, `量: ${(f.options || []).slice(0, 2).map((o) => o.label).join('、')}`, f.checked, f.verifiedBy === 'auto-web' ? '自動' : '手動'].filter(Boolean).join('・'), ' ', link(f.url, f.source || '出典'))),
+        h('button', { class: 'btn small ghost', onclick: async () => { await reverify(f.name, f.seller || ''); toast(`「${f.name}」を確認し直します`); } }, '確認し直す'))))) : null);
 }
 
 /* ---------- おすすめから常に除外する食材 ---------- */

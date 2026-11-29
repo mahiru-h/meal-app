@@ -1,13 +1,13 @@
 // 正しい値の確認: アプリが画面に表示されている間だけ、登録待ちの商品を 1 件ずつ自動で確認する
 // （iPhone のホーム画面アプリは、裏に回ると動けないため。戻ると続きから再開する）
 import { db } from './db.js';
-import { state, addLocalProduct } from './store.js';
+import { state, addLocalProduct, removeLocalProduct, updateEntry } from './store.js';
 import { getKey, groundedLookup, AIError } from './ai.js';
 import { searchProducts } from './off.js';
 import { curatedItems } from './logic/model.js';
 import { toKey } from './logic/dates.js';
 import {
-  pendingProducts, buildVerifyPrompt, parseVerify, offValues, judge, productFrom, nextToVerify, nextRetryAt, retryDelay, DAILY_LIMIT, shortError,
+  pendingProducts, buildVerifyPrompt, parseVerify, normalizeVerify, offValues, judge, productFrom, nextToVerify, nextRetryAt, retryDelay, DAILY_LIMIT, shortError, verifyKey, needsReverify,
 } from './logic/verify.js';
 
 const listeners = new Set();
@@ -88,7 +88,7 @@ async function verifyOne(p) {
       if (!rec.url && (await db.kvGet('noSearchDate', '')) === today) throw new AIError('このキーの無料枠では Web 検索が使えません', { tool: true, noSearch: true });
       const r = await groundedLookup(buildVerifyPrompt(p.name, p.seller, rec.url), { signal: ctrl.signal, urlOnly: !!rec.url });
       found = r;
-      ai = parseVerify(r.text);
+      ai = normalizeVerify(parseVerify(r.text));
       if (!ai) aiError = 'AI の応答を読み取れませんでした';
     } catch (e) {
       if (e?.paused || e?.auth) throw e;
@@ -209,8 +209,38 @@ function kick(ms = 3000) {
   timer = setTimeout(tick, ms);
 }
 
+/**
+ * 登録済みの商品を確認し直す: 登録を外し、その商品の記録を「確認し直し中」にして、もう一度確認する。
+ * 以前に貼った URL があればそれを使う
+ */
+export async function reverify(name, seller = '') {
+  await load();
+  const key = verifyKey(name, seller);
+  const url = records[key]?.url || state.localProducts.find((f) => f.name === name && (f.seller || '') === (seller || ''))?.url || '';
+  await removeLocalProduct(name, seller);
+  for (const e of state.entries) {
+    if (e.type === 'product' && e.product === name && (e.seller || '') === (seller || '') && e.itemSource === 'curated') {
+      await updateEntry({ ...e, itemSource: 'reverify' });
+    }
+  }
+  // 以前の判定で URL から確認したものは同じ URL で確認する（Web 検索で見つけた出典は URL として扱わない）
+  const userUrl = records[key]?.url || '';
+  await save(key, { name, seller, state: 'waiting', tries: 0, nextAt: 0, url: userUrl, result: null, reasons: [], error: '', auto: false });
+  emit();
+  kick(0);
+  return url;
+}
+
+/** 以前の判定で、1 回分の量を推定のまま自動登録したものを確認し直す（1 回だけ） */
+async function migrate() {
+  if (await db.kvGet('verifyMigrated2', false)) return;
+  for (const f of [...state.localProducts]) if (needsReverify(f)) await reverify(f.name, f.seller || '');
+  await db.kvSet('verifyMigrated2', true);
+}
+
 /** 起動時に呼ぶ。画面に表示されている間だけ進め、裏に回ったら中断する */
 export function startVerifier() {
+  migrate().catch((e) => console.warn('migrate', e));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') kick(2000);
     else ctrl?.abort();
