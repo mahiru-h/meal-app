@@ -5,7 +5,7 @@ import { MODES, dailyTargets } from '../logic/nutrition.js';
 import { EXCLUDE_OPTIONS } from '../logic/exclude.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
 import { itemFromImport } from '../logic/model.js';
-import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow } from '../verify.js';
+import { verifyStatus, onVerifyChange, acceptManual, reject, retryWithUrl, retryNow, retryAllNow } from '../verify.js';
 import { shortError } from '../logic/verify.js';
 import { toKey } from '../logic/dates.js';
 import { sync, mensaStatus } from '../sync.js';
@@ -35,6 +35,7 @@ export async function render(root) {
   const aiModel = (await getModels()).join(' → ');
   const aiStats = await getStats();
   const vs = await verifyStatus();
+  tickUntil();
 
   const num = (key, label, unit, step = 1) => {
     const el = h('input', {
@@ -208,6 +209,18 @@ function median(xs) {
 const STATE_LABEL = { waiting: '確認待ち', retry: '混雑のため後で再試行', review: '要確認', notfound: '見つからない', rejected: '登録しない', done: '登録済み' };
 const fmtVals = (v) => `${Math.round(v.kcal)} kcal・P ${v.protein ?? '—'}・F ${v.fat ?? '—'}・C ${v.carbs ?? '—'}・塩分 ${v.salt ?? '—'} g（100 g あたり）`;
 const servingText = (v) => (v?.servingGrams && v?.servingUnit && v.servingUnit !== 'g' ? `1${v.servingUnit} = ${v.servingSource === 'label' ? '' : '約'}${v.servingGrams} g` : '');
+const clock = (t) => { const d = new Date(t || Date.now()); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const untilText = (t) => { const m = Math.ceil(((t || 0) - Date.now()) / 60000); return m <= 0 ? 'まもなく' : m < 60 ? `あと ${m} 分` : `あと ${Math.floor(m / 60)} 時間 ${m % 60} 分`; };
+/** 「あと N 分」は 30 秒ごとに書き換える（設定画面を開いている間だけ） */
+const untilEl = (t) => h('span', { class: 'until', 'data-at': String(t || 0) }, untilText(t));
+let untilTimer = null;
+function tickUntil() {
+  clearInterval(untilTimer);
+  untilTimer = setInterval(() => {
+    if (!location.hash.startsWith('#/settings')) { clearInterval(untilTimer); return; }
+    document.querySelectorAll('.until').forEach((el) => { el.textContent = untilText(Number(el.dataset.at)); });
+  }, 30000);
+}
 const link = (url, text) => (url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, text) : null);
 
 function verifySection(vs, rerender) {
@@ -255,16 +268,28 @@ function verifySection(vs, rerender) {
         urlBox(p),
         r.state === 'notfound' ? h('button', { class: 'btn small ghost', style: { marginTop: '4px' }, onclick: () => retryNow(p.key) }, 'もう一度検索') : null);
     }
-    return h('div', { class: 'entry verify-item' }, head, r.state === 'retry' && r.error ? h('span', { class: 'entry-sub' }, shortError(r.error)) : null);
+    return h('div', { class: 'entry verify-item' }, head,
+      r.state === 'retry' && r.error ? h('span', { class: 'entry-sub' }, `前回: ${shortError(r.error)}`) : null,
+      r.state === 'retry' && !isRunning ? h('div', { class: 'row gap' },
+        h('span', { class: 'entry-sub', style: { flex: 1 } }, `次の確認: ${clock(r.nextAt)}（`, untilEl(r.nextAt), '）'),
+        h('button', { class: 'btn small', onclick: () => retryNow(p.key) }, '今すぐ確認')) : null);
   };
 
+  const hasWaiting = rows.some(({ r }) => r.state === 'waiting');
   const summary = !vs.hasKey
     ? 'AI 検索の API キーを登録すると、自動で確認を始めます。'
     : running
       ? `「${running.name}」を確認しています…`
-      : rows.some(({ r }) => ['waiting', 'retry'].includes(r.state))
-        ? (vs.usedToday >= vs.limit ? `今日の確認回数の上限（${vs.limit} 回）に達しました。明日続きから確認します。` : 'まもなく次の商品を確認します。')
-        : rows.length ? '自動で確認できる商品はすべて確認しました。' : '';
+      : vs.usedToday >= vs.limit && (hasWaiting || vs.nextRetry != null)
+        ? `今日の確認回数の上限（${vs.limit} 回）に達しました。明日続きから確認します。`
+        : hasWaiting
+          ? '数秒以内に次の商品を確認します。'
+          : vs.nextRetry != null
+            ? [`次の確認は ${clock(vs.nextRetry)}（`, untilEl(vs.nextRetry), '）です。']
+            : rows.length ? '自動で確認できる商品はすべて確認しました。' : '';
+  const retryAll = vs.hasKey && !running && vs.nextRetry != null && vs.usedToday < vs.limit
+    ? h('button', { class: 'btn small', style: { marginBottom: '6px' }, onclick: () => retryAllNow() }, '再試行待ちを今すぐ確認')
+    : null;
 
   const done = [...vs.done].reverse().slice(0, 10);
   return h('section', { class: 'card' },
@@ -272,6 +297,7 @@ function verifySection(vs, rerender) {
     h('p', { class: 'small muted' }, '仮の値（AI 推定・栄養なし）で記録した商品を、アプリを開いている間に 1 件ずつ Web で確認し、正しい値に置き換えます。Web の表示と Open Food Facts の値が一致したもの、または貼り付けた商品ページを読み取れたものは自動で登録し、それ以外は「要確認」として下に表示します。'),
     h('p', { class: 'small muted' }, 'iPhone では、このアプリが画面に表示されている間だけ進みます（別のアプリに切り替える・画面を消すと止まり、戻ると続きから再開します）。どの画面を開いていても進みます。'),
     summary ? h('p', { class: 'small' }, h('strong', null, summary)) : null,
+    retryAll,
     vs.hasKey ? h('p', { class: 'small muted' }, `今日の確認回数 ${vs.usedToday} / ${vs.limit}${counts.review ? `・要確認 ${counts.review} 件` : ''}`) : null,
     rows.length ? h('div', { class: 'entries verify-list' }, rows.map(card)) : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'),
     done.length ? h('details', { style: { marginTop: '8px' } },

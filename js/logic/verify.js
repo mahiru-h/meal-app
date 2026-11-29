@@ -164,6 +164,12 @@ export function nextToVerify(pending, records, now = Date.now()) {
   }) || null;
 }
 
+/** 再試行待ちのうち、いちばん早い再試行の時刻（なければ null） */
+export function nextRetryAt(pending, records) {
+  const times = pending.map((p) => records[p.key]).filter((r) => r && r.state === 'retry').map((r) => r.nextAt || 0);
+  return times.length ? Math.min(...times) : null;
+}
+
 /** 再試行までの待ち時間（混雑・時間切れのとき）。3 回目以降は見つからない扱いにする */
 export const retryDelay = (tries) => (tries >= 3 ? null : [2, 15, 60][tries] * 60 * 1000);
 

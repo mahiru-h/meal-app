@@ -522,3 +522,10 @@ test('確認のエラー表示は短くし、検索には画像・音声用の�
   const order = groundingOrder(['models/gemini-2.5-flash-preview-image', 'models/gemini-2.5-flash-preview-tts', 'models/gemini-3.5-flash', 'models/gemini-2.5-flash-lite'], ['gemini-3.5-flash']);
   assert.deepEqual(order, ['gemini-2.5-flash-lite', 'gemini-3.5-flash']);
 });
+
+import { nextRetryAt } from '../js/logic/verify.js';
+test('次の再試行の時刻', () => {
+  const pend = [{ key: 'a' }, { key: 'b' }, { key: 'c' }];
+  assert.equal(nextRetryAt(pend, { a: { state: 'retry', nextAt: 5000 }, b: { state: 'retry', nextAt: 3000 }, c: { state: 'review' } }), 3000);
+  assert.equal(nextRetryAt(pend, { c: { state: 'review' } }), null);
+});

@@ -7,7 +7,7 @@ import { searchProducts } from './off.js';
 import { curatedItems } from './logic/model.js';
 import { toKey } from './logic/dates.js';
 import {
-  pendingProducts, buildVerifyPrompt, parseVerify, offValues, judge, productFrom, nextToVerify, retryDelay, DAILY_LIMIT, shortError,
+  pendingProducts, buildVerifyPrompt, parseVerify, offValues, judge, productFrom, nextToVerify, nextRetryAt, retryDelay, DAILY_LIMIT, shortError,
 } from './logic/verify.js';
 
 const listeners = new Set();
@@ -45,6 +45,7 @@ export async function verifyStatus() {
     limit: DAILY_LIMIT,
     hasKey: !!(await getKey()),
     done: state.localProducts,
+    nextRetry: nextRetryAt(pendingList(), records),
   };
 }
 
@@ -172,13 +173,28 @@ export async function retryNow(key) {
   kick(0);
 }
 
+/** 再試行待ちのものを、待ち時間を飛ばしてすぐに確認する（失敗回数はそのまま） */
+export async function retryAllNow() {
+  await load();
+  for (const p of pendingList()) if (records[p.key]?.state === 'retry') records[p.key] = { ...records[p.key], state: 'waiting', nextAt: 0 };
+  await db.kvSet('verifyRecords', records);
+  emit();
+  kick(0);
+}
+
 async function tick() {
   timer = null;
   if (current || !canRun()) return;
   if (!(await getKey())) return;
   await load();
-  const p = nextToVerify(pendingList(), records);
-  if (!p) return;
+  const pending = pendingList();
+  const p = nextToVerify(pending, records);
+  if (!p) {
+    // 再試行待ちだけのときは、その時刻に起きる（アプリを開いたままでも再試行が始まるように）
+    const at = nextRetryAt(pending, records);
+    if (at != null) kick(Math.max(1000, at - Date.now() + 500));
+    return;
+  }
   if (!(await countUse())) return;
   try {
     await verifyOne(p);
