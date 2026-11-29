@@ -5,7 +5,8 @@ import { normalize } from './suggest.js';
 export const EXCLUDE_OPTIONS = [
   { id: 'kimchi', label: 'キムチ', re: /キムチ|kimchi/i },
   { id: 'onion', label: '玉ねぎ', re: /玉ねぎ|たまねぎ|タマネギ|オニオン|zwiebel|onion/i },
-  { id: 'negi', label: 'ねぎ', re: /(?<!玉)ねぎ|ネギ|lauch|frühlingszwiebel|spring onion|leek/i },
+  // 玉ねぎを除いてから判定する（後読みの正規表現は古い Safari で構文エラーになるため使わない）
+  { id: 'negi', label: 'ねぎ', re: /ねぎ|ネギ|lauch|frühlingszwiebel|spring onion|leek/i, pre: (t) => t.replace(/玉ねぎ|たまねぎ|タマネギ/g, '') },
   { id: 'eggplant', label: '茄子', re: /茄子|ナス|aubergine|eggplant/i },
   { id: 'mushroom', label: 'きのこ', re: /きのこ|キノコ|しめじ|しいたけ|椎茸|えのき|まいたけ|マッシュルーム|pilz|champignon|mushroom|funghi/i },
   { id: 'raw_fish', label: '生魚', re: /刺身|生魚|寿司|ポキ|sashimi|sushi|poke/i },
@@ -51,7 +52,7 @@ export function exclusionHit(r, ex) {
   const text = recipeText(r);
   for (const id of ex?.ids || []) {
     const o = EXCLUDE_OPTIONS.find((x) => x.id === id);
-    if (o && o.re.test(text)) return o.label;
+    if (o && o.re.test(o.pre ? o.pre(text) : text)) return o.label;
   }
   const norm = normalize(text);
   for (const w of ex?.words || []) {

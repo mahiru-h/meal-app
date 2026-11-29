@@ -21,6 +21,54 @@
   <div id="offline-badge">オフライン</div>
   <main id="view"><p class="pad muted">読み込み中…</p></main>
   <nav id="tabs"></nav>
+  <script>
+    // 起動の見張り: アプリ本体（モジュール）が読み込めない・途中で止まったときに、原因と復旧の方法を表示する。
+    // 新しい版の Service Worker に切り替わったら、本体の状態に関係なく読み込み直す。
+    (function () {
+      var errors = [];
+      window.__bootStep = 'アプリ本体の読み込み';
+      window.addEventListener('error', function (e) { errors.push((e && e.message) || ('読み込めないファイル: ' + ((e && e.target && (e.target.src || e.target.href)) || '不明'))); }, true);
+      window.addEventListener('unhandledrejection', function (e) { errors.push(String((e && e.reason && (e.reason.message || e.reason)) || 'unknown')); });
+      if ('serviceWorker' in navigator) {
+        var hadController = !!navigator.serviceWorker.controller;
+        var reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (reloaded || !hadController) return;
+          reloaded = true;
+          location.reload();
+        });
+        window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+      }
+      setTimeout(function () {
+        if (window.__appReady) return;
+        var view = document.getElementById('view');
+        if (!view) return;
+        view.innerHTML = '';
+        var box = document.createElement('section');
+        box.className = 'card warn-card';
+        var p1 = document.createElement('p');
+        p1.innerHTML = '<strong>起動できませんでした</strong>（止まった段階: ' + window.__bootStep + '）';
+        var p2 = document.createElement('p');
+        p2.className = 'small';
+        p2.textContent = errors.length ? ('原因: ' + errors.slice(0, 3).join(' / ')) : 'エラーは出ていません（処理が返ってきません）。';
+        var p3 = document.createElement('p');
+        p3.className = 'small muted';
+        p3.textContent = '下のボタンでアプリのファイルを取り直します。記録・設定は消えません。直らない場合は、この画面の文字をそのまま Claude に送ってください。 ' + navigator.userAgent;
+        var btn = document.createElement('button');
+        btn.className = 'btn wide';
+        btn.textContent = 'アプリのファイルを取り直して再読み込み';
+        btn.onclick = function () {
+          btn.disabled = true;
+          var jobs = [];
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+          if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
+          Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });
+        };
+        box.appendChild(p1); box.appendChild(p2); box.appendChild(btn); box.appendChild(p3);
+        view.appendChild(box);
+      }, 10000);
+    })();
+  </script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

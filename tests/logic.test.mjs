@@ -505,3 +505,10 @@ test('アプリ内の確認: 判定・登録・置き換え', () => {
   // 無料枠で検索が使えるモデルを先に試す
   assert.deepEqual(groundingOrder(['models/gemini-3.5-flash', 'models/gemini-2.5-flash-lite', 'models/gemini-2.5-flash'], ['gemini-3.5-flash']).slice(0, 3), ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash']);
 });
+
+test('ねぎの判定は玉ねぎを含めない（後読みを使わない）', () => {
+  assert.equal(exclusionHit({ name: '玉ねぎ炒め' }, { ids: ['negi'] }), null);
+  assert.equal(exclusionHit({ name: 'ねぎ塩豚' }, { ids: ['negi'] }), 'ねぎ');
+  assert.equal(exclusionHit({ name: '玉ねぎとねぎの味噌汁' }, { ids: ['negi'] }), 'ねぎ');
+  assert.equal(exclusionHit({ name: '玉ねぎ炒め' }, { ids: ['onion'] }), '玉ねぎ');
+});

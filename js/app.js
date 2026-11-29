@@ -81,12 +81,15 @@ async function backgroundSync() {
 
 async function start() {
   setOnline();
+  window.__bootStep = '端末内のデータの読み込み';
   await init();
+  window.__bootStep = '画面の表示';
   window.addEventListener('hashchange', route);
   window.addEventListener('online', () => { setOnline(); backgroundSync(); });
   window.addEventListener('offline', setOnline);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') backgroundSync(); });
   await route();
+  window.__appReady = true;
   if (state.curatedApplied) toast(`確認済みの商品データで ${state.curatedApplied} 件の記録を正しい値に置き換えました`);
   backgroundSync();
   startVerifier();
@@ -96,19 +99,11 @@ async function start() {
     if (/^#\/(day\/|$)|^$/.test(location.hash)) route();
   });
   navigator.storage?.persist?.();
-  if ('serviceWorker' in navigator) {
-    const hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
-    let reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloaded || !hadController) return; // 初回インストール時は再読み込みしない
-      reloaded = true;
-      location.reload();
-    });
-  }
+  // Service Worker の登録と、新しい版への切り替え時の再読み込みは index.html で行う（本体が読めないときも更新を受け取れるように）
 }
 
 start().catch((e) => {
   console.error(e);
+  window.__appReady = true; // 原因はここで表示する
   view.replaceChildren(h('p', { class: 'card' }, `起動できませんでした: ${e.message}`));
 });
