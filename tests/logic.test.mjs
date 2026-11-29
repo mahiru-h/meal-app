@@ -559,3 +559,21 @@ test('1 食あたりの表示は 100 g あたりに換算し、1 回分はその
   assert.equal(up[0].amountLabel, '200g');
   assert.equal(pendingProducts([e], [], []).length, 1);
 });
+
+import { packFromName, needsRejudge } from '../js/logic/verify.js';
+test('内容量が商品名にあれば、1 回分が書かれていなくても内容量の割合で選べる（ポテトチップス）', () => {
+  assert.equal(packFromName('REWE Beste Wahl Kesselchips Salt & Vinegar 150g'), 150);
+  assert.equal(packFromName('Coca-Cola 1,5 l'), 1500);
+  assert.equal(packFromName('Müsliriegel 4 x 25 g'), 100);
+  assert.equal(packFromName('葛うどん'), 0);
+  const v = normalizeVerify({ found: true, name: 'REWE Beste Wahl Kesselchips Salt & Vinegar 150g', state: 'as_sold', basis: '100g', kcal: 488, protein: 6, fat: 25.7, carbs: 55.9, fiber: 4, salt: 1.47, servingUnit: 'g', servingGrams: 30, servingSource: 'estimate', servingState: 'as_sold', packageGrams: 0 });
+  assert.equal(v.packageGrams, 150);
+  assert.deepEqual(servingProblems(v), []);
+  const item = productFrom({ name: 'REWE Beste Wahl Kesselchips Salt & Vinegar', seller: 'Rewe' }, v, v, { checked: '2026-11-29', verifiedBy: 'user-web' });
+  assert.deepEqual(item.options.map((o) => o.label), ['1/4袋（37.5g）', '1/3袋（50g）', '1/2袋（75g）', '1袋（150g）']);
+  // 小分けの袋（お茶づけ 1 袋 6 g、箱 48 g）は、袋とパッケージを分ける
+  const o2 = servingOptions({ servingUnit: '袋', servingGrams: 6, servingSource: 'estimate', packageGrams: 48 }).map((o) => o.label);
+  assert.ok(o2.includes('1袋（約6g）') && o2.includes('1パッケージ（48g）'));
+  // 以前の「推定です」の要確認は確認し直す
+  assert.ok(needsRejudge({ state: 'review', reasons: ['確認できた出典が 1 つだけです', '1 回分の量がページに書かれていないため推定です'] }));
+});

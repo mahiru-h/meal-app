@@ -7,7 +7,7 @@ import { searchProducts } from './off.js';
 import { curatedItems } from './logic/model.js';
 import { toKey } from './logic/dates.js';
 import {
-  pendingProducts, buildVerifyPrompt, parseVerify, normalizeVerify, offValues, judge, productFrom, nextToVerify, nextRetryAt, retryDelay, DAILY_LIMIT, shortError, verifyKey, needsReverify,
+  pendingProducts, buildVerifyPrompt, parseVerify, normalizeVerify, offValues, judge, productFrom, nextToVerify, nextRetryAt, retryDelay, DAILY_LIMIT, shortError, verifyKey, needsReverify, needsRejudge,
 } from './logic/verify.js';
 
 const listeners = new Set();
@@ -238,9 +238,19 @@ async function migrate() {
   await db.kvSet('verifyMigrated2', true);
 }
 
+/** 内容量が分かっているのに「1 回分が推定」で要確認になったものを、新しい判定で確認し直す（1 回だけ） */
+async function migrate3() {
+  if (await db.kvGet('verifyMigrated3', false)) return;
+  await load();
+  for (const [k, r] of Object.entries(records)) if (needsRejudge(r)) records[k] = { ...r, state: 'waiting', tries: 0, nextAt: 0 };
+  await db.kvSet('verifyRecords', records);
+  await db.kvSet('verifyMigrated3', true);
+  emit();
+}
+
 /** 起動時に呼ぶ。画面に表示されている間だけ進め、裏に回ったら中断する */
 export function startVerifier() {
-  migrate().catch((e) => console.warn('migrate', e));
+  migrate().then(migrate3).catch((e) => console.warn('migrate', e));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') kick(2000);
     else ctrl?.abort();

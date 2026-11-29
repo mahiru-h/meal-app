@@ -211,6 +211,7 @@ const fmtVals = (v) => `${Math.round(v.kcal)} kcal・P ${v.protein ?? '—'}・F
 const servingText = (v) => [
   v?.printed ? `表示は 1${v.printed.unit}（${v.printed.grams}g）あたり ${v.printed.kcal} kcal` : '',
   v?.servingGrams && v?.servingUnit && v.servingUnit !== 'g' ? `1${v.servingUnit} = ${v.servingSource === 'label' ? '' : '約'}${v.servingGrams} g${v.servingState ? `（${stateLabel(v.servingState)}）` : ''}` : '',
+  Number(v?.packageGrams) > 0 ? `内容量 ${v.packageGrams} g` : '',
 ].filter(Boolean).join('／');
 const clock = (t) => { const d = new Date(t || Date.now()); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const untilText = (t) => { const m = Math.ceil(((t || 0) - Date.now()) / 60000); return m <= 0 ? 'まもなく' : m < 60 ? `あと ${m} 分` : `あと ${Math.floor(m / 60)} 時間 ${m % 60} 分`; };
