@@ -318,6 +318,10 @@ export function optionsFor(item) {
   const own = item.options && item.options.length ? item.options : GRAM_OPTIONS;
   if (item.kind !== 'product' || item.source === 'seed' || item.source === 'import') return { main: own, more: [] };
   if (item.source === 'ai') return { main: own, more: item.more || [] }; // AI が「1 回に食べる単位」を決めている
+  // 確認済みの品目は、確認した 1 回分の量をそのまま使う（麺の名前による目安で上書きしない）。
+  // 確認し直し中の記録も、目安を出さずに g で選ぶ
+  if (item.source === 'curated') return { main: own, more: GRAM_OPTIONS.filter((o) => !own.some((x) => x.label === o.label)) };
+  if (item.reverify) return { main: GRAM_OPTIONS, more: [] };
   const kind = noodleKind(item);
   if (!kind) return { main: own, more: [] };
   const g = item.packG;

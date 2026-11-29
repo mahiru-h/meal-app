@@ -592,3 +592,14 @@ test('確認済みの品目の古い写しは、確認し直し中に表示さ�
   assert.equal(it.options[0].label, '1食（80g）');
   assert.equal(it.lastOption, '150g');
 });
+
+import { optionsFor as optFor } from '../js/logic/model.js';
+test('確認済みの品目は、麺の名前による目安（1玉 約200g）で量を上書きしない', () => {
+  const curated = curatedItems({ items: [{ name: '葛うどん', seller: '天極堂', per100: [348, 7.8, 0.8, 77.3, 0, 0, 1], options: [{ label: '1食（80g）', f: 0.8 }, { label: '2食（160g）', f: 1.6 }, { label: '3食（240g）', f: 2.4 }] }] })[0];
+  assert.deepEqual(optFor(curated).main.map((o) => o.label), ['1食（80g）', '2食（160g）', '3食（240g）']);
+  assert.ok(!optFor(curated).main.some((o) => /玉/.test(o.label)));
+  // 確認し直し中は g で選ぶ
+  assert.ok(optFor({ kind: 'product', name: '葛うどん', source: 'user', reverify: true }).main.every((o) => /^\d+g$/.test(o.label)));
+  // データベースの値など（確認済みでない）うどんは、従来どおり玉の目安
+  assert.ok(optFor({ kind: 'product', name: '冷凍うどん', source: 'off' }).main.some((o) => /玉/.test(o.label)));
+});
