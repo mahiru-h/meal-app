@@ -7,6 +7,8 @@ import { sumEntries, dailyTargets, scale, zero, MODES } from '../logic/nutrition
 import { recommend, nextTiming, mealIdeal, deficits } from '../logic/recommend.js';
 import { dishKey, newId } from '../logic/model.js';
 import { getMensaDay } from '../sync.js';
+import { db } from '../db.js';
+import { EXCLUDE_OPTIONS, mergeExclusions } from '../logic/exclude.js';
 import { fmtPrice } from '../logic/mensa.js';
 
 const NO_COOK_TYPES = new Set(['シリアル・ヨーグルト', 'パン', 'その他', 'サラダ']);
@@ -46,9 +48,12 @@ export async function render(root) {
   const timing = session.timing;
   const ctx = context(timing);
   const mensaDay = timing === 'lunch' && !isWeekend(ctx.today) ? await getMensaDay(ctx.today) : null;
+  const savedToday = await db.kvGet('todayExclude', null);
+  const todayEx = savedToday && savedToday.date === ctx.today ? savedToday : { date: ctx.today, ids: [], words: [] };
+  const exclude = mergeExclusions(state.settings, todayEx, ctx.today);
 
   const results = recommend({
-    recipes: state.recipes, timing, prefs, mode: state.settings.mode, excluded: state.settings.excluded,
+    recipes: state.recipes, timing, prefs, mode: state.settings.mode, exclude,
     moods: session.moods, ideal: ctx.ideal, def: ctx.def, recentNames: ctx.recentNames,
     cookedBreakfasts: ctx.cookedBreakfasts, shown: session.shown, mensaDay,
   });
@@ -82,6 +87,34 @@ export async function render(root) {
     r.reasons.length ? h('p', { class: 'small reasons' }, r.reasons.join(' / ')) : null,
     h('button', { class: 'btn small', onclick: () => recordRecipe(r) }, r.recipe.mensa ? 'Mensa の記録へ' : 'これを食べたので記録'));
 
+  const saveToday = async (next) => {
+    await db.kvSet('todayExclude', { date: ctx.today, ids: next.ids, words: next.words });
+    session.shown = new Set();
+    render(root);
+  };
+  const always = new Set(state.settings.excluded || []);
+  const wordInput = h('input', { type: 'text', placeholder: 'その他の食材（例: セロリ）', enterkeyhint: 'done' });
+  const addWord = () => {
+    const w = wordInput.value.trim();
+    if (!w) return;
+    saveToday({ ids: todayEx.ids, words: [...new Set([...todayEx.words, w])] });
+  };
+  wordInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); addWord(); } });
+  const todayCount = todayEx.ids.length + todayEx.words.length;
+  const excludePanel = h('details', { class: 'card', open: todayCount > 0 },
+    h('summary', null, h('strong', null, `今日だけ除外する食材${todayCount ? `（${todayCount} 件）` : ''}`)),
+    h('p', { class: 'small muted' }, '今日の気分で外したいものを選んでください。明日になると元に戻ります。いつも除外するものは設定画面で変えられます。'),
+    h('div', { class: 'chips' }, EXCLUDE_OPTIONS.filter((o) => !always.has(o.id)).map((o) => h('button', {
+      class: `chip${todayEx.ids.includes(o.id) ? ' on' : ''}`,
+      onclick: () => {
+        const ids = todayEx.ids.includes(o.id) ? todayEx.ids.filter((x) => x !== o.id) : [...todayEx.ids, o.id];
+        saveToday({ ids, words: todayEx.words });
+      },
+    }, o.label))),
+    todayEx.words.length ? h('div', { class: 'chips' }, todayEx.words.map((w) => h('button', { class: 'chip on', onclick: () => saveToday({ ids: todayEx.ids, words: todayEx.words.filter((x) => x !== w) }) }, `${w} ×`))) : null,
+    h('div', { class: 'row gap' }, wordInput, h('button', { class: 'btn small', onclick: addWord }, '追加')),
+    todayCount ? h('button', { class: 'btn small ghost', style: { marginTop: '6px' }, onclick: () => saveToday({ ids: [], words: [] }) }, '今日の除外をすべて解除') : null);
+
   const moodPanel = h('section', { class: 'card', hidden: true },
     h('h2', null, 'どんな気分ですか？（複数可）'),
     h('div', { class: 'chips' }, MOODS.map((m) => {
@@ -112,6 +145,7 @@ export async function render(root) {
         class: `chip${t.id === timing ? ' on' : ''}`,
         onclick: () => { session.timing = t.id; session.shown = new Set(); session.moods = []; render(root); },
       }, t.label)))),
+    excludePanel,
     session.moods.length ? h('p', { class: 'pad small muted' }, `気分: ${session.moods.map((m) => label(MOODS, m)).join('、')}`) : null,
     ctx.avg ? null : h('p', { class: 'pad small muted' }, '直近 3 日の記録がないため、栄養の不足は考慮していません。'),
     results.length

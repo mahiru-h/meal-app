@@ -57,17 +57,8 @@ export const GROUPS = [
   { id: 'others', label: 'others（外食・パン屋・コンビニ・友人宅など）' },
 ];
 
-// 除外する食材（レシピの contains と対応）。既定はすべてオン
-export const EXCLUSIONS = [
-  { id: 'onion', label: '玉ねぎ' },
-  { id: 'negi', label: 'ねぎ' },
-  { id: 'eggplant', label: '茄子' },
-  { id: 'mushroom', label: 'きのこ' },
-  { id: 'raw_fish', label: '生魚' },
-  { id: 'soft_egg', label: '半熟卵・温泉卵・生卵' },
-  { id: 'bone_meat', label: '骨付き肉' },
-  { id: 'fatty_meat', label: '脂の多い肉' },
-];
+// 除外する食材は js/logic/exclude.js（材料の文字で判定）
+export { EXCLUDE_OPTIONS as EXCLUSIONS } from './exclude.js';
 
 // 「気分じゃない」理由
 export const MOODS = [

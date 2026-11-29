@@ -1,7 +1,8 @@
 // アプリ全体の状態（記録はメモリに全件保持。1 年分でも数千件なので軽い）
 import { db } from './db.js';
 import { buildCatalog, curatedItems, curateEntries, isProvisional } from './logic/model.js';
-import { DEFAULT_TEMPLATE, EXCLUSIONS } from './logic/prefs.js';
+import { DEFAULT_TEMPLATE } from './logic/prefs.js';
+import { DEFAULT_EXCLUDED } from './logic/exclude.js';
 import { toKey } from './logic/dates.js';
 
 export const DEFAULT_SETTINGS = {
@@ -12,7 +13,9 @@ export const DEFAULT_SETTINGS = {
   age: 26,
   suggestDays: 14,
   listSize: 10,
-  excluded: EXCLUSIONS.map((e) => e.id),
+  excluded: [...DEFAULT_EXCLUDED],
+  excludeWords: [],
+  excludeVersion: 2,
 };
 
 export const state = {
@@ -48,6 +51,13 @@ export async function init() {
   state.entries = entries;
   state.savedItems = items;
   state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  // 旧版の設定にはキムチがないので一度だけ追加する
+  if ((state.settings.excludeVersion || 1) < 2) {
+    state.settings.excluded = [...new Set([...(state.settings.excluded || []), 'kimchi'])];
+    state.settings.excludeWords ||= [];
+    state.settings.excludeVersion = 2;
+    await db.kvSet('settings', state.settings);
+  }
   state.products = products;
   rebuildCatalog();
   state.curatedApplied = await applyCurated();

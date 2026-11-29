@@ -2,7 +2,7 @@
 import { h, mount, header, toast, shareFile } from '../ui.js';
 import { state, saveSettings, saveItems } from '../store.js';
 import { MODES, dailyTargets } from '../logic/nutrition.js';
-import { EXCLUSIONS } from '../logic/prefs.js';
+import { EXCLUDE_OPTIONS } from '../logic/exclude.js';
 import { entriesToCSV, parseFoodsCSV, FOOD_TEMPLATE } from '../logic/csv.js';
 import { itemFromImport, isProvisional, findCurated, curatedItems } from '../logic/model.js';
 import { toKey } from '../logic/dates.js';
@@ -61,17 +61,7 @@ export async function render(root) {
       h('h2', null, '入力候補'),
       num('suggestDays', '候補の集計期間（直前 n 日）', '日'),
       num('listSize', '履歴・よく食べる の行数', '行')),
-    h('section', { class: 'card' },
-      h('h2', null, 'おすすめから除外する食材'),
-      h('div', { class: 'chips' }, EXCLUSIONS.map((x) => h('button', {
-        class: `chip${s.excluded.includes(x.id) ? ' on' : ''}`,
-        onclick: async () => {
-          const set = new Set(s.excluded);
-          if (set.has(x.id)) set.delete(x.id); else set.add(x.id);
-          await saveSettings({ excluded: [...set] });
-          render(root);
-        },
-      }, x.label)))),
+    excludeSection(s, () => render(root)),
     h('section', { class: 'card' },
       h('h2', null, 'Mensa のメニュー'),
       h('p', { class: 'small muted' }, status
@@ -229,4 +219,35 @@ function pendingSection() {
         }, '一覧をコピー'),
       ]
       : h('p', { class: 'small muted' }, '登録待ちの商品はありません。'));
+}
+
+/* ---------- おすすめから常に除外する食材 ---------- */
+
+function excludeSection(s, rerender) {
+  const input = h('input', { type: 'text', placeholder: '食材を追加（例: セロリ、パクチー）', enterkeyhint: 'done' });
+  const add = async () => {
+    const w = input.value.trim();
+    if (!w) return;
+    await saveSettings({ excludeWords: [...new Set([...(s.excludeWords || []), w])] });
+    toast(`「${w}」を除外に追加しました`);
+    rerender();
+  };
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
+  return h('section', { class: 'card' },
+    h('h2', null, 'おすすめから常に除外する食材'),
+    h('p', { class: 'small muted' }, 'レシピ名と材料に含まれる言葉で判定します（「玉ねぎなし」のような表記は除外の対象になりません）。その日だけ外したいものは、おすすめ画面で選べます。'),
+    h('div', { class: 'chips' }, EXCLUDE_OPTIONS.map((x) => h('button', {
+      class: `chip${(s.excluded || []).includes(x.id) ? ' on' : ''}`,
+      onclick: async () => {
+        const set = new Set(s.excluded || []);
+        if (set.has(x.id)) set.delete(x.id); else set.add(x.id);
+        await saveSettings({ excluded: [...set] });
+        rerender();
+      },
+    }, x.label))),
+    (s.excludeWords || []).length ? h('div', { class: 'chips' }, s.excludeWords.map((w) => h('button', {
+      class: 'chip on',
+      onclick: async () => { await saveSettings({ excludeWords: s.excludeWords.filter((x) => x !== w) }); rerender(); },
+    }, `${w} ×`))) : null,
+    h('div', { class: 'row gap' }, input, h('button', { class: 'btn small', onclick: add }, '追加')));
 }

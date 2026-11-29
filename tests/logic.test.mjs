@@ -135,7 +135,7 @@ test('おすすめ', () => {
   assert.ok(def.veg > 0 && def.salt > 0);
   const base = {
     recipes, prefs: { area: 'de', cuisines: ['jp'], likes: ['ramen', 'wafu_pasta'], wants: ['pasta', 'nabe'] },
-    mode: 'healthy', excluded: ['onion'], moods: [], def, recentNames: new Set(), cookedBreakfasts: 0,
+    mode: 'healthy', exclude: { ids: ['onion'], words: [] }, moods: [], def, recentNames: new Set(), cookedBreakfasts: 0,
   };
   const dinner = recommend({ ...base, timing: 'dinner', ideal: mealIdeal('dinner', targets, { kcal: 900 }, new Set(['breakfast', 'lunch'])) });
   assert.equal(dinner.length, 3);
@@ -411,4 +411,29 @@ test('URL から登録した確認済みデータが仮の値より優先され�
   assert.equal(updated[1].status, 'ok');
   // 2 回目は変更なし
   assert.equal(curateEntries(entries.map((e) => updated.find((u) => u.id === e.id) || e), curated, new Set()).length, 0);
+});
+
+import { exclusionHit, stripNegations, DEFAULT_EXCLUDED, mergeExclusions, recipeText } from '../js/logic/exclude.js';
+
+test('除外は材料の文字で判定し、その日だけの除外も効く', () => {
+  // 否定表現は除外の対象にしない
+  const fried = recipes.find((r) => r.id === 'cnjp-fried-rice');
+  assert.equal(exclusionHit(fried, { ids: ['negi'] }), null);
+  const oyako = recipes.find((r) => r.id === 'jp-oyako');
+  assert.equal(exclusionHit(oyako, { ids: ['onion'] }), null);
+  assert.equal(exclusionHit(oyako, { ids: ['chicken'] }), '鶏肉');
+  assert.ok(!/ねぎ/.test(stripNegations('回鍋肉（キャベツ・ピーマン、ねぎなし）')));
+  // 内蔵レシピは既定の除外（苦手・キムチ）に当たらない
+  for (const r of recipes) assert.equal(exclusionHit(r, { ids: DEFAULT_EXCLUDED }), null, r.name);
+  assert.ok(!recipes.some((r) => /キムチ|Schweineschnitzel|細切り/.test(recipeText(r))));
+  // 今日だけ鶏肉を除外 → 鶏肉のレシピは出ない。自由入力の語（セロリ）も効く
+  const ex = mergeExclusions({ excluded: DEFAULT_EXCLUDED, excludeWords: ['セロリ'] }, { date: '2026-11-29', ids: ['chicken'], words: [] }, '2026-11-29');
+  const targets = dailyTargets({ kcal: 1950 });
+  const res = recommend({ recipes, timing: 'dinner', prefs: { area: 'de', cuisines: ['jp'], likes: [], wants: ['nabe'] }, mode: 'healthy', exclude: ex, moods: [], def: deficits({ kcal: 1800, protein: 50, fat: 60, carbs: 240, fiber: 12, veg: 120, salt: 7 }, targets), ideal: { kcal: 650, protein: 25, veg: 150, fiber: 6 } }, 40);
+  assert.ok(res.length > 0);
+  assert.ok(res.every((r) => !/鶏|セロリ|キムチ/.test(recipeText(r.recipe))));
+  // 翌日には今日の除外は消える
+  assert.deepEqual(mergeExclusions({ excluded: [], excludeWords: [] }, { date: '2026-11-29', ids: ['chicken'], words: ['x'] }, '2026-11-30'), { ids: [], words: [] });
+  // Mensa の料理（英語名）も判定できる
+  assert.equal(exclusionHit({ name: 'Mensa: potato stew', mensa: { name: 'potato stew', with: ['breadroll', 'sausage'] } }, { ids: ['pork'] }), '豚肉');
 });

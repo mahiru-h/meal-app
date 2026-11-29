@@ -1,6 +1,7 @@
 // おすすめの採点（純粋関数のみ）
 import { fromArray, MEAL_SHARE, targetMid, estimateMensaMain } from './nutrition.js';
 import { mainsForDay } from './mensa.js';
+import { exclusionHit } from './exclude.js';
 
 const MAIN_TIMINGS = ['breakfast', 'lunch', 'dinner'];
 
@@ -113,7 +114,7 @@ export function deficits(avg3d, targets) {
  * @param {object} ctx recommend() と同じ
  */
 export function scoreRecipe(r, ctx) {
-  const { timing, prefs, mode, excluded = [], moods = [], ideal, def, recentNames = new Set(), cookedBreakfasts = 0 } = ctx;
+  const { timing, prefs, mode, exclude = { ids: [], words: [] }, moods = [], ideal, def, recentNames = new Set(), cookedBreakfasts = 0 } = ctx;
   const area = prefs.area || 'de';
   const n = nutOf(r);
   const cost = recipeCost(r, area);
@@ -121,7 +122,7 @@ export function scoreRecipe(r, ctx) {
 
   if (!r.timings.includes(timing)) return null;
   if (r.areas && !r.areas.includes(area)) return null;
-  if ((r.contains || []).some((c) => excluded.includes(c))) return null;
+  if (exclusionHit(r, exclude)) return null;
   for (const m of moods) {
     const rule = MOOD_RULES[m];
     if (rule?.filter && !rule.filter(r, n, cost)) return null;
